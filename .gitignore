@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+.agents/*.json
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# Environment — never commit secrets
+.env
+.env.*
+!.env.example
+
+# Vercel
+.vercel/
+
+# Supabase local
+supabase/.branches
+supabase/.temp
+
+# Tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+.playwright/
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+.openenv.key

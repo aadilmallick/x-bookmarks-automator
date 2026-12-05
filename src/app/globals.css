@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-canvas: #f7f7f8;
+  --color-surface: #ffffff;
+  --color-ink: #16181d;
+  --color-muted: #61656e;
+  --color-line: #e4e4e7;
+  --color-brand: #4f46e5;
+  --color-brand-soft: #eef0ff;
+}
+
+:root {
+  --background: #f7f7f8;
+  --foreground: #16181d;
+  --surface: #ffffff;
+  --surface-alt: #fbfbfc;
+  --border: #e4e4e7;
+  --muted: #61656e;
+  --brand: #4f46e5;
+  --brand-fg: #ffffff;
+  --brand-soft: #eef0ff;
+  --ring: #4f46e5;
+  --danger: #dc2626;
+  --success: #047857;
+}
+
+.dark {
+  --background: #0b0c10;
+  --foreground: #eceef2;
+  --surface: #13151a;
+  --surface-alt: #191c22;
+  --border: #262a33;
+  --muted: #9aa0ac;
+  --brand: #8b8cf8;
+  --brand-fg: #0b0c10;
+  --brand-soft: #1c1f38;
+  --ring: #8b8cf8;
+  --danger: #f87171;
+  --success: #34d399;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--brand);
+  color: var(--brand-fg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Scrollbars: subtle, keyboard-visible-only affordance */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+@utility card {
+  background-color: var(--surface);
+  border-width: 1px;
+  border-radius: 0.75rem;
+}
+
+@utility muted-text {
+  color: var(--muted);
+}
