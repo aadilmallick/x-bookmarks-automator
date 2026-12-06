@@ -82,6 +82,9 @@ export async function startOrganizationJob(args: {
     scope: { ...args.scope, instruction: args.instruction ?? null },
     plan: args.plan ?? null,
     assignments: args.assignments ?? null,
+    // What the run is billed for, which is what a later budget check sums. A
+    // replay is charged for nothing because it makes no model call.
+    chargedItems: replaying ? 0 : args.ids.length,
     dryRun: args.dryRun ?? false,
   });
 

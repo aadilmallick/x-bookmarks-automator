@@ -20,15 +20,23 @@ import {
   updateJob,
   type StepProgress,
 } from "@/lib/ai/jobs/store";
-import { curriculumOrder, progressPercent, stepLabel } from "@/lib/ai/jobs/progress";
-import { readAssignments, replayTargets, type ReplayTarget } from "@/lib/ai/jobs/assignments";
+import { curriculumOrder, progressPercent, seedRanks, stepLabel } from "@/lib/ai/jobs/progress";
+import {
+  readAssignments,
+  replayTargets,
+  splitReplay,
+  type ReplayTarget,
+} from "@/lib/ai/jobs/assignments";
+import { evaluateTagRun, tagBatchMetrics } from "@/lib/ai/eval";
+import { readJobResult } from "@/lib/ai/jobs/types";
 import type {
   JobPreview,
+  JobResult,
   JobUndo,
   PreviewAssignment,
   UndoBookmark,
 } from "@/lib/ai/jobs/types";
-import type { PhaseTiming, RunTelemetry } from "@/lib/ai/telemetry";
+import { sumTokens, type PhaseTiming, type RunTelemetry } from "@/lib/ai/telemetry";
 import { normalizeTag, safeSlug, slugToLabel } from "@/lib/slug";
 import type { Bookmark, Json } from "@/lib/types";
 
@@ -75,6 +83,20 @@ export interface LoadedJob extends StepProgress {
    * counts and samples stay the ones the user approved.
    */
   assignments: PreviewAssignment[] | null;
+  /**
+   * The three things a finished job must still remember.
+   *
+   * `createJob` writes them on the row and `finalizeStep` merges them back under
+   * its own counts. Losing them made every finished preview unapplicable
+   * (`applyPreviewForUser` reads the ids and the scope) and every replay
+   * chargeable twice (`sumUsage` reads `chargedItems`, else falls back to
+   * `total_items`).
+   *
+   * Deliberately **not** carried: the approved plan and the per-bookmark
+   * assignments. Nothing reads them after the run, and they are the bulk of the
+   * row the card polls (1.4 KB + 0.7 KB for six bookmarks, so tens of KB at 400).
+   */
+  carried: Pick<JobResult, "bookmarkIds" | "scope" | "chargedItems">;
   startedAt: string;
 }
 
@@ -96,6 +118,13 @@ export interface MaterializedPlan {
    * created" cannot tell a preview which folders are new.
    */
   existingFolderIds: string[];
+  /**
+   * Where each folder+level's numbering already stands (see `seedRanks`).
+   *
+   * Empty for a dry run: it writes no `ai_order`, and its apply seeds its own
+   * counters once the folders are real.
+   */
+  seedCounters: Record<string, number>;
 }
 
 export interface RoutedStepResult {
@@ -121,6 +150,8 @@ export interface TagStepResult {
   tags: ResolvedTag[];
   /** Tag name → how many bookmarks this batch gave it. */
   tagCounts: Record<string, number>;
+  /** What the batch scored against `DEFAULT_TAG_THRESHOLDS`; empty when healthy. */
+  evalFailures: string[];
   undo: JobUndo;
   samples: Array<{ bookmarkId: string; folder: string | null; tags: string[] }>;
   timing: PhaseTiming;
@@ -150,12 +181,7 @@ export async function loadJobStep(jobId: string): Promise<LoadedJob | null> {
   const job = await getJobAdmin(jobId);
   if (!job) return null;
 
-  const stored = (job.result ?? {}) as {
-    bookmarkIds?: string[];
-    scope?: { instruction?: string | null } | null;
-    plan?: unknown;
-    assignments?: unknown;
-  };
+  const stored = readJobResult(job);
   const ids = Array.isArray(stored.bookmarkIds) ? stored.bookmarkIds : [];
   // Re-validated on the way out, so a stored blob can never reach a write
   // unchecked — and an unusable one degrades to a fresh planning turn.
@@ -188,6 +214,11 @@ export async function loadJobStep(jobId: string): Promise<LoadedJob | null> {
     dryRun: job.dry_run,
     plan,
     assignments,
+    carried: {
+      bookmarkIds: ids,
+      scope: stored.scope ?? null,
+      chargedItems: stored.chargedItems,
+    },
     startedAt,
   };
 }
@@ -250,16 +281,22 @@ export async function planStep(args: {
   }
 
   const planningStartedAt = Date.now();
-  const plan = await buildOrganizePlan({
+  const proposal = await buildOrganizePlan({
     folders: (foldersResult.data ?? []) as ExistingFolder[],
     bookmarks,
     instruction: job.instruction,
   });
-  const timing: PhaseTiming = { phase: "plan", ms: elapsed(planningStartedAt), calls: plan ? 1 : 0 };
+  const timing: PhaseTiming = {
+    phase: "plan",
+    ms: elapsed(planningStartedAt),
+    calls: proposal ? 1 : 0,
+    ...(proposal?.tokens ? { tokens: proposal.tokens } : {}),
+  };
 
-  if (!plan) {
+  if (!proposal) {
     throw new Error("The planner could not produce a plan. Nothing was changed.");
   }
+  const plan = proposal.plan;
 
   // A sort with no destination folder would silently do nothing.
   if (plan.folders.length === 0) {
@@ -306,6 +343,7 @@ export async function materializeStep(args: {
   const folderIds: string[] = [];
   const existingFolderIds: string[] = [];
   let foldersCreated = 0;
+  let seedCounters: Record<string, number> = {};
 
   if (job.dryRun) {
     const { data } = await admin
@@ -338,6 +376,22 @@ export async function materializeStep(args: {
       }
       folders.push({ id: ensured.id, name: ensured.name, slug: safeSlug(ensured.name) });
     }
+
+    // Continue each folder+level's numbering where it already stands: two runs
+    // both counting from zero would tie, and the vault breaks ties by date.
+    const { data: existingOrders } = await admin
+      .from("bookmarks")
+      .select("folder_id, ai_level, ai_order")
+      .eq("user_id", job.userId)
+      .in("folder_id", folders.map((folder) => folder.id))
+      .not("ai_order", "is", null);
+    seedCounters = seedRanks(
+      (existingOrders ?? []) as Array<{
+        folder_id: string | null;
+        ai_level: number | null;
+        ai_order: number | null;
+      }>,
+    );
   }
 
   await appendEvent({
@@ -354,6 +408,7 @@ export async function materializeStep(args: {
     foldersCreated,
     folderIds,
     existingFolderIds,
+    seedCounters,
   };
 }
 
@@ -386,24 +441,27 @@ export async function routeStep(args: {
   if (await isJobCanceled(job.jobId)) return { ...unchanged, canceled: true };
 
   const range = `${processedSoFar + 1}-${processedSoFar + ids.length}`;
-  // A replay is per batch: only this batch's approved choices are applied. One
-  // expression decides it, so the step message and the routing below cannot
-  // disagree about whether a model call is coming.
-  const batchIds = new Set(ids);
-  const replay = args.assignments?.length
-    ? replayTargets({
-        assignments: args.assignments.filter((assignment) => batchIds.has(assignment.bookmarkId)),
-        folders: plan.folders,
-      })
+  // A replay is per batch: only this batch's approved choices are applied, and
+  // only the bookmarks the preview has no decision for are asked about again —
+  // one lost decision must not make its apply pay for the whole selection.
+  const split = args.assignments?.length
+    ? splitReplay({ ids, assignments: args.assignments })
     : null;
+  const replay =
+    split && split.replayed.length > 0
+      ? replayTargets({ assignments: split.replayed, folders: plan.folders })
+      : null;
+  const gaps = split ? split.missing : [...ids];
 
   await beginStep(job, {
     step: "route",
     stepIndex,
     totalSteps,
-    message: replay
-      ? `Filing bookmarks ${range} exactly as previewed`
-      : `Choosing a folder and curriculum rung for ${range}`,
+    message: !replay
+      ? `Choosing a folder and curriculum rung for ${range}`
+      : gaps.length === 0
+        ? `Filing bookmarks ${range} exactly as previewed`
+        : `Filing bookmarks ${range} as previewed · choosing ${gaps.length} it never decided`,
     processed: processedSoFar,
   });
 
@@ -415,20 +473,31 @@ export async function routeStep(args: {
 
   if (error) throw new Error(`Could not load bookmarks: ${error.message}`);
   const rows = (data ?? []) as RouteRow[];
-  if (rows.length === 0) return unchanged;
+  if (rows.length === 0) {
+    // An apply that cannot file anything must fail loudly: the alternative is a
+    // green "Sorted 0 bookmarks" over folders the user expects to be full.
+    if (replay) {
+      throw new Error(
+        "The bookmarks in this preview are no longer available, so none of the approved choices could be applied.",
+      );
+    }
+    return unchanged;
+  }
 
   const rowsById = new Map(rows.map((row) => [row.id, row]));
   const folderNameById = new Map(plan.folders.map((folder) => [folder.id, folder.name]));
   const slugById = new Map(plan.folders.map((folder) => [folder.id, folder.slug]));
 
-  /**
+    /**
    * Where each bookmark goes: replayed from the preview, or decided now.
    *
-   * A replay preserves the preview's order, because that order is what gave each
-   * bookmark its `ai_order` rung within a folder and level.
+   * Replayed choices come first and keep the preview's order, because that order
+   * is what gave each bookmark its `ai_order` rung within a folder and level. A
+   * gap the preview never decided is appended after them, so counts stay the
+   * ones the user approved and only the gaps get fresh ranks.
    */
-  let targets: ReplayTarget[];
-  let timing: PhaseTiming;
+  let targets: ReplayTarget[] = [];
+  let timing: PhaseTiming = { phase: "route", ms: 0, calls: 0 };
 
   if (replay) {
     if (replay.unresolvedFolders.length > 0 && stepIndex === 2) {
@@ -443,23 +512,30 @@ export async function routeStep(args: {
       });
     }
     targets = replay.targets;
-    // The promise of an apply: no decision call, so no second opinion.
-    timing = { phase: "route", ms: 0, calls: 0 };
-  } else {
-    const digest = bookmarkDigest(rows, [], { limit: rows.length, maxChars: 700 });
+  }
+
+  const gapIds = new Set(gaps);
+  const gapRows = rows.filter((row) => gapIds.has(row.id));
+  if (gapRows.length > 0) {
+    const digest = bookmarkDigest(gapRows, [], { limit: gapRows.length, maxChars: 700 });
     const decisionStartedAt = Date.now();
     const routed = await routeBookmarkBatch({ bookmarks: digest, plan });
+    const tokens = sumTokens(routed.map((item) => item.tokens));
+    targets = [
+      ...targets,
+      ...routed.map((item) => ({
+        bookmarkId: item.bookmarkId,
+        folderId: item.assignment.folderId,
+        level: item.assignment.level,
+        confidence: item.assignment.confidence,
+      })),
+    ];
     timing = {
       phase: "route",
       ms: elapsed(decisionStartedAt),
       calls: routableCalls(digest.length, plan.folders.length),
+      ...(tokens ? { tokens } : {}),
     };
-    targets = routed.map((item) => ({
-      bookmarkId: item.bookmarkId,
-      folderId: item.assignment.folderId,
-      level: item.assignment.level,
-      confidence: item.assignment.confidence,
-    }));
   }
 
   const counters = { ...args.counters };
@@ -592,6 +668,7 @@ export async function tagStep(args: {
     tagsCreated: 0,
     tags: [],
     tagCounts: {},
+    evalFailures: [],
     undo: emptyUndo(),
     samples: [],
     timing: { phase: "tag", ms: 0, calls: 0 },
@@ -624,18 +701,22 @@ export async function tagStep(args: {
   // The vocabulary includes tags created by earlier batches, which is what keeps
   // a run's tags consistent without a plan.
   const existing = (tagsResult.data ?? []) as ResolvedTag[];
+  const vocabulary = existing.map((tag) => tag.name);
+  const digest = bookmarkDigest(rows, [], { limit: rows.length, maxChars: 700 });
   const modelStartedAt = Date.now();
-  const batch = await tagBookmarkBatch({
-    bookmarks: bookmarkDigest(rows, [], { limit: rows.length, maxChars: 700 }),
-    vocabulary: existing.map((tag) => tag.name),
+  const tagged = await tagBookmarkBatch({
+    bookmarks: digest,
+    vocabulary,
     instruction: job.instruction,
   });
   const timing: PhaseTiming = {
     phase: "tag",
     ms: elapsed(modelStartedAt),
     calls: rows.length > 0 ? 1 : 0,
+    ...(tagged?.tokens ? { tokens: tagged.tokens } : {}),
   };
 
+  const batch = tagged?.batch ?? null;
   if (!batch) {
     await appendEvent({
       jobId: job.jobId,
@@ -646,6 +727,10 @@ export async function tagStep(args: {
     });
     return { ...unchanged, timing };
   }
+
+  // The eval ran only on a fixture before this: a live regression in coverage or
+  // vocabulary sprawl was invisible until someone remembered to run the script.
+  const evalFailures = evaluateTagRun(tagBatchMetrics(batch, digest, vocabulary));
 
   const slugsByBookmark = batch.assignments.map((assignment) => ({
     bookmarkId: assignment.bookmarkId,
@@ -762,6 +847,7 @@ export async function tagStep(args: {
     tagsCreated,
     tags,
     tagCounts,
+    evalFailures,
     undo,
     samples,
     timing,
@@ -787,6 +873,13 @@ export async function finalizeStep(args: {
    * instead of paying for a second round of routing calls.
    */
   assignments: PreviewAssignment[] | null;
+  /**
+   * Quality-check failures this run's own batches scored, if any.
+   *
+   * Recorded on the job and logged once, so a live prompt regression shows up as
+   * a warning on the run that hit it instead of only in a manual eval.
+   */
+  evalFailures?: readonly string[];
 }): Promise<void> {
   "use step";
 
@@ -795,7 +888,9 @@ export async function finalizeStep(args: {
   // A cancel that lands after the last batch (or during planning, the slowest
   // step) still has to win over a "succeeded" write.
   const stopped = args.canceled || (await isJobCanceled(job.jobId));
-  const result = { processed, foldersCreated, tagsCreated, tagLinks };
+  // Merged, never replaced: `carried` holds the scope, the queued ids and
+  // `chargedItems`, and a preview without them cannot be applied (or billed).
+  const result = { ...job.carried, processed, foldersCreated, tagsCreated, tagLinks };
   // A run that changed nothing gets no undo record, so the card never offers
   // "Undo" for work that did not happen.
   const undo = hasUndo(args.undo) ? args.undo : undefined;
@@ -882,8 +977,19 @@ export async function finalizeStep(args: {
       folders: plan.folders.map((folder) => folder.name),
       tags: plan.tags.map((tag) => tag.name),
       telemetry: args.telemetry,
+      ...(args.evalFailures?.length ? { eval: { failures: args.evalFailures } } : {}),
     } as unknown as Json,
   });
+
+  if (args.evalFailures?.length) {
+    await appendEvent({
+      jobId: job.jobId,
+      userId: job.userId,
+      kind: "warn",
+      label: "Quality check",
+      detail: args.evalFailures.slice(0, 3).join(" · "),
+    });
+  }
 
   await appendEvent({
     jobId: job.jobId,

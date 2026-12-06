@@ -70,6 +70,26 @@ export function readAssignments(value: unknown): PreviewAssignment[] | null {
 }
 
 /**
+ * Split one batch into the decisions the preview stored and the bookmarks it has
+ * none for.
+ *
+ * A preview that lost a single decision to a flaky call used to be unreplayable
+ * altogether, so one hiccup made its apply pay for all 300 again. The decisions
+ * it did keep are exactly right for the bookmarks they name; only the gaps need
+ * asking about, which is why this returns both halves rather than a verdict.
+ */
+export function splitReplay(args: {
+  ids: readonly string[];
+  assignments: readonly PreviewAssignment[];
+}): { replayed: PreviewAssignment[]; missing: string[] } {
+  const inBatch = new Set(args.ids);
+  const replayed = args.assignments.filter((assignment) => inBatch.has(assignment.bookmarkId));
+  const decided = new Set(replayed.map((assignment) => assignment.bookmarkId));
+
+  return { replayed, missing: args.ids.filter((id) => !decided.has(id)) };
+}
+
+/**
  * Map a preview's folder slugs onto the ids the apply's plan now has.
  *
  * A decision for a folder the plan does not contain is reported, not guessed at:

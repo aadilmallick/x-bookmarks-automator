@@ -152,6 +152,7 @@ async function runAutoTag(
   let telemetry = emptyTelemetry(job.startedAt);
   let undo = EMPTY_UNDO;
   let tagCounts: Record<string, number> = {};
+  const evalFailures: string[] = [];
   const samples: JobPreview["samples"] = [];
   const tags = new Map<string, ResolvedTag>();
 
@@ -164,7 +165,13 @@ async function runAutoTag(
       processedSoFar: processed,
     });
 
-    telemetry = addPhase(telemetry, result.timing.phase, result.timing.ms, result.timing.calls);
+    telemetry = addPhase(
+      telemetry,
+      result.timing.phase,
+      result.timing.ms,
+      result.timing.calls,
+      result.timing.tokens,
+    );
 
     if (result.canceled) {
       canceled = true;
@@ -176,6 +183,9 @@ async function runAutoTag(
     tagsCreated += result.tagsCreated;
     undo = mergeUndo(undo, result.undo);
     tagCounts = mergeTagCounts(tagCounts, result.tagCounts);
+    for (const failure of result.evalFailures) {
+      if (!evalFailures.includes(failure)) evalFailures.push(failure);
+    }
     if (samples.length < 5) samples.push(...result.samples.slice(0, 5 - samples.length));
     for (const tag of result.tags) tags.set(tag.slug, tag);
   }
@@ -208,6 +218,7 @@ async function runAutoTag(
     // so there is neither a plan nor per-bookmark routing to replay.
     approvedPlan: null,
     assignments: null,
+    evalFailures,
   });
 
   return { ok: true, processed };
@@ -222,7 +233,13 @@ async function runAutoSort(
 
   const planned = await planStep({ job, totalSteps });
   if (planned) {
-    telemetry = addPhase(telemetry, planned.timing.phase, planned.timing.ms, planned.timing.calls);
+    telemetry = addPhase(
+      telemetry,
+      planned.timing.phase,
+      planned.timing.ms,
+      planned.timing.calls,
+      planned.timing.tokens,
+    );
   }
 
   if (!planned) {
@@ -255,7 +272,9 @@ async function runAutoSort(
 
   let processed = 0;
   let canceled = false;
-  let counters: Record<string, number> = {};
+  // Ranks continue from what the folders already hold, so a second run appends
+  // to a folder's curriculum instead of tying with the first one.
+  let counters: Record<string, number> = materialized.seedCounters;
   let folderCounts: Record<string, number> = {};
   let undo: JobUndo = { ...EMPTY_UNDO, folderIds: materialized.folderIds };
   const samples: JobPreview["samples"] = [];
@@ -276,7 +295,13 @@ async function runAutoSort(
       assignments: job.assignments,
     });
 
-    telemetry = addPhase(telemetry, result.timing.phase, result.timing.ms, result.timing.calls);
+    telemetry = addPhase(
+      telemetry,
+      result.timing.phase,
+      result.timing.ms,
+      result.timing.calls,
+      result.timing.tokens,
+    );
 
     if (result.canceled) {
       canceled = true;
@@ -296,9 +321,12 @@ async function runAutoSort(
     if (job.dryRun) decisions.push(...result.assignments);
   }
 
-  // Only a preview that decided every queued bookmark is replayable. A stopped
-  // one would otherwise make Apply quietly file half the selection.
-  const replayable = !canceled && decisions.length === job.ids.length ? decisions : null;
+  // Store the decisions even when one was lost to a flaky call: the apply
+  // replays what the preview decided and asks again only for the gaps
+  // (`splitReplay`). One hiccup must not make its apply pay for everything again.
+  // A canceled preview still stores nothing — half a preview the user stopped is
+  // not something Apply should quietly finish.
+  const replayable = canceled || decisions.length === 0 ? null : decisions;
 
   const preview = job.dryRun
     ? buildPreview({

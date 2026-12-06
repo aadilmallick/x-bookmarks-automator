@@ -3,6 +3,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { ActiveJobExistsError } from "@/lib/ai/jobs/errors";
+import { sumUsage, type BudgetUsage, type UsageRow } from "@/lib/ai/jobs/budget";
 import type { OrganizePlan } from "@/lib/ai/plan";
 import type { JobUndo, PreviewAssignment } from "@/lib/ai/jobs/types";
 import type { Json } from "@/lib/types";
@@ -49,6 +50,13 @@ export interface CreateJobArgs {
    * Only meaningful together with `plan`.
    */
   assignments?: PreviewAssignment[] | null;
+  /**
+   * Bookmarks this run is billed for against the daily allowance.
+   *
+   * `0` for a replayed apply, which spends no model call. Defaults to
+   * `totalItems`, so every other path is charged for what it asks for.
+   */
+  chargedItems?: number;
   /** Compute-only run: the workflow records a preview and writes nothing. */
   dryRun?: boolean;
 }
@@ -72,6 +80,7 @@ export async function createJob(args: CreateJobArgs): Promise<AiJob> {
         scope: args.scope,
         plan: args.plan ?? null,
         assignments: args.assignments ?? null,
+        chargedItems: args.chargedItems ?? args.totalItems,
       },
     })
     .select(JOB_COLUMNS)
@@ -102,22 +111,43 @@ export async function findActiveJob(userId: string): Promise<Pick<AiJob, "id" | 
 export async function recentJobUsage(
   userId: string,
   windowHours: number,
-): Promise<{ jobs: number; items: number }> {
+): Promise<BudgetUsage> {
   const since = new Date(Date.now() - windowHours * 60 * 60 * 1000).toISOString();
+  // The billed count is projected out of the blob rather than read whole: a
+  // preview's `result` carries every decision it made, and summing rows in
+  // JavaScript would move megabytes to add one integer per row.
   const { data, error } = await getAdminSupabase()
     .from("ai_jobs")
-    .select("total_items")
+    .select("total_items, result->chargedItems")
     .eq("user_id", userId)
     .gte("created_at", since)
     .limit(500);
 
   if (error) throw new Error(`Could not read AI usage: ${error.message}`);
 
-  const rows = (data ?? []) as Array<{ total_items: number | null }>;
-  return {
-    jobs: rows.length,
-    items: rows.reduce((sum, row) => sum + (row.total_items ?? 0), 0),
-  };
+  return sumUsage((data ?? []) as UsageRow[]);
+}
+
+/**
+ * The newest jobs for this user, finished ones included.
+ *
+ * `listActiveJobs` answers "is something running"; this answers "what did I
+ * just preview", which is how a browser tab that was closed during a preview
+ * gets its Apply button back. RLS-scoped, so it only ever returns their rows.
+ */
+export async function listRecentJobs(
+  supabase: SupabaseClient,
+  userId: string,
+  limit = 5,
+): Promise<AiJob[]> {
+  const { data, error } = await supabase
+    .from("ai_jobs")
+    .select(JOB_COLUMNS)
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not list jobs: ${error.message}`);
+  return (data ?? []) as AiJob[];
 }
 
 /**

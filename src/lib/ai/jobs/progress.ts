@@ -54,6 +54,33 @@ export function progressPercent(args: {
 }
 
 /**
+ * Seed the rank counters from what the target folders already hold.
+ *
+ * `curriculumOrder` packs the level and the rank into one integer, so a run that
+ * starts counting at zero collides with the rows a previous run put in the same
+ * folder and level. The vault sorts `ai_order asc, created_at desc`, so those
+ * ties interleave two runs by arrival date instead of by curriculum. Seeding from
+ * the highest existing rank makes a later run append after the earlier one.
+ *
+ * Rows without a level or an order are ignored: there is no rank to continue.
+ */
+export function seedRanks(
+  rows: readonly { folder_id: string | null; ai_level: number | null; ai_order: number | null }[],
+): Record<string, number> {
+  const counters: Record<string, number> = {};
+
+  for (const row of rows) {
+    if (row.ai_level === null || row.ai_order === null) continue;
+    const level = Math.min(Math.max(Math.trunc(row.ai_level), 0), 3);
+    const rank = Math.max(0, Math.trunc(row.ai_order) - level * 1000);
+    const key = `${row.folder_id ?? "inbox"}:${level}`;
+    counters[key] = Math.max(counters[key] ?? 0, rank + 1);
+  }
+
+  return counters;
+}
+
+/**
  * Curriculum sort key: level first (a learning path starts at the basics),
  * then the arrival rank within that level.
  */

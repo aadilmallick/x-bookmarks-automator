@@ -141,10 +141,26 @@ export interface JobResult {
   /**
    * Per-bookmark decisions the preview made, replayed by its apply.
    *
-   * Only a complete auto-sort preview stores them (one per queued bookmark);
-   * auto-tag has no routing step, so its previews carry none.
+   * A complete auto-sort preview stores one per queued bookmark, but a preview
+   * that lost a decision to a flaky call still stores what it has: the apply
+   * replays those and decides only the gaps. Auto-tag has no routing step, so
+   * its previews carry none.
    */
   assignments?: PreviewAssignment[] | null;
+  /**
+   * Bookmarks this run was billed for against the daily allowance.
+   *
+   * `0` for a replayed apply, which writes stored decisions and calls no model.
+   * Read by `recentJobUsage`, so a preview and its apply do not spend the same
+   * allowance twice.
+   */
+  chargedItems?: number;
+  /** Set on a preview once its apply started, so it cannot be applied twice. */
+  appliedAt?: string;
+  /** The run that applied this preview. */
+  appliedJobId?: string;
+  /** Quality-check failures from the run's own eval, when it had any. */
+  eval?: { failures: string[] };
   undo?: JobUndo;
   preview?: JobPreview;
   telemetry?: unknown;

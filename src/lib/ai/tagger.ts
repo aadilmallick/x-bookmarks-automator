@@ -7,6 +7,7 @@ import { extractJsonObject } from "@/lib/ai/json";
 import { normalizeTag, slugToLabel } from "@/lib/slug";
 import type { DigestBookmark } from "@/lib/ai/plan";
 import { buildTaggerPrompt, TAGGER_INSTRUCTIONS } from "@/lib/ai/prompt";
+import { tokensOf, type TokenUsage } from "@/lib/ai/telemetry";
 
 /**
  * Auto-tag, one pass per batch.
@@ -95,11 +96,17 @@ export function normalizeTagBatch(
  * Returns null on a failed or unusable turn. The caller skips the batch and
  * keeps the progress of every other batch in the run.
  */
+/** The batch plus what the turn cost, for the run's telemetry. */
+export interface TaggedBatch {
+  batch: TagBatch;
+  tokens?: TokenUsage;
+}
+
 export async function tagBookmarkBatch(args: {
   bookmarks: readonly DigestBookmark[];
   vocabulary: readonly string[];
   instruction?: string | null;
-}): Promise<TagBatch | null> {
+}): Promise<TaggedBatch | null> {
   const prompt = buildTaggerPrompt({
     bookmarks: args.bookmarks,
     vocabulary: args.vocabulary,
@@ -116,8 +123,11 @@ export async function tagBookmarkBatch(args: {
     });
 
     const batch = normalizeTagBatch(extractJsonObject(result.text), args.bookmarks);
-    if (!batch) console.warn("[ai/tagger] batch returned no usable assignments");
-    return batch;
+    if (!batch) {
+      console.warn("[ai/tagger] batch returned no usable assignments");
+      return null;
+    }
+    return { batch, tokens: tokensOf(result.usage) };
   } catch (error) {
     console.error(
       "[ai/tagger] batch failed",

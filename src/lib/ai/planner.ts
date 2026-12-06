@@ -12,6 +12,7 @@ import {
   type OrganizePlan,
 } from "@/lib/ai/plan";
 import { buildPlannerPrompt, PLANNER_INSTRUCTIONS, type FolderCount } from "@/lib/ai/prompt";
+import { tokensOf, type TokenUsage } from "@/lib/ai/telemetry";
 import { safeSlug } from "@/lib/slug";
 import type { Bookmark } from "@/lib/types";
 
@@ -104,7 +105,13 @@ function folderCounts(
  * no-side-effects outcome. `coercePlan` is deliberately forgiving so a missing
  * colour or rationale never costs a second planning turn.
  */
-export async function buildOrganizePlan(args: PlannerArgs): Promise<OrganizePlan | null> {
+/** The plan plus what the turn cost, so the run's telemetry can report it. */
+export interface PlannedOrganize {
+  plan: OrganizePlan;
+  tokens?: TokenUsage;
+}
+
+export async function buildOrganizePlan(args: PlannerArgs): Promise<PlannedOrganize | null> {
   // 30 bookmarks is enough signal for a taxonomy, and shorter excerpts keep the
   // planning turn to one round trip.
   const prompt = buildPlannerPrompt({
@@ -122,7 +129,9 @@ export async function buildOrganizePlan(args: PlannerArgs): Promise<OrganizePlan
       temperature: 0.2,
       abortSignal: AbortSignal.timeout(PLANNER_TIMEOUT_MS),
     });
-    return coercePlan(extractJsonObject(result.text));
+    const plan = coercePlan(extractJsonObject(result.text));
+    if (!plan) return null;
+    return { plan, tokens: tokensOf(result.usage) };
   } catch (error) {
     console.error(
       "[ai/planner] planning failed",

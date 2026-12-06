@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   instructions: "",
   options: null as Record<string, unknown> | null,
   text: "",
+  usage: null as { inputTokens?: number; outputTokens?: number } | null,
   fail: false,
 }));
 
@@ -14,7 +15,7 @@ vi.mock("ai", () => ({
     state.instructions = options.instructions;
     state.options = options as unknown as Record<string, unknown>;
     if (state.fail) throw new Error("gateway unavailable");
-    return { text: state.text };
+    return { text: state.text, usage: state.usage };
   },
 }));
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   state.instructions = "";
   state.options = null;
   state.text = "";
+  state.usage = null;
   state.fail = false;
 });
 
@@ -100,9 +102,9 @@ describe("tagBookmarkBatch", () => {
       ],
     });
 
-    const batch = await tagBookmarkBatch({ bookmarks, vocabulary: ["Growth"] });
+    const tagged = await tagBookmarkBatch({ bookmarks, vocabulary: ["Growth"] });
 
-    expect(batch?.assignments).toEqual([
+    expect(tagged?.batch.assignments).toEqual([
       { bookmarkId: "b1", tagNames: ["Cold Email", "Growth"] },
       { bookmarkId: "b2", tagNames: ["Rag"] },
     ]);
@@ -111,8 +113,17 @@ describe("tagBookmarkBatch", () => {
   it("reads assignments out of fenced JSON", async () => {
     state.text = 'Sure:\n```json\n{"assignments":[{"bookmarkId":"b1","tags":["growth"]}]}\n```';
 
-    await expect(tagBookmarkBatch({ bookmarks, vocabulary: [] })).resolves.toEqual({
-      assignments: [{ bookmarkId: "b1", tagNames: ["Growth"] }],
+    await expect(tagBookmarkBatch({ bookmarks, vocabulary: [] })).resolves.toMatchObject({
+      batch: { assignments: [{ bookmarkId: "b1", tagNames: ["Growth"] }] },
+    });
+  });
+
+  it("reports what the batch cost, when the provider says", async () => {
+    state.text = '{"assignments":[{"bookmarkId":"b1","tags":["growth"]}]}';
+    state.usage = { inputTokens: 900, outputTokens: 30 };
+
+    await expect(tagBookmarkBatch({ bookmarks, vocabulary: [] })).resolves.toMatchObject({
+      tokens: { input: 900, output: 30 },
     });
   });
 

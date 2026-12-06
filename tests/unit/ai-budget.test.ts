@@ -4,7 +4,37 @@ import {
   DEFAULT_DAILY_JOBS,
   describeBudget,
   evaluateBudget,
+  sumUsage,
 } from "@/lib/ai/jobs/budget";
+
+describe("sumUsage", () => {
+  it("counts every run and the items each was billed for", () => {
+    expect(sumUsage([{ total_items: 24, chargedItems: 24 }, { total_items: 300, chargedItems: 300 }])).toEqual(
+      { jobs: 2, items: 324 },
+    );
+  });
+
+  it("does not charge a replayed apply for the bookmarks it replays", () => {
+    // The preview paid for the decisions; its apply spent no model call.
+    expect(
+      sumUsage([
+        { total_items: 300, chargedItems: 300 },
+        { total_items: 300, chargedItems: 0 },
+      ]),
+    ).toEqual({ jobs: 2, items: 300 });
+  });
+
+  it("falls back to total_items for rows written before the field existed", () => {
+    expect(sumUsage([{ total_items: 40 }, { total_items: null }])).toEqual({
+      jobs: 2,
+      items: 40,
+    });
+  });
+
+  it("counts nothing for an empty window", () => {
+    expect(sumUsage([])).toEqual({ jobs: 0, items: 0 });
+  });
+});
 
 describe("evaluateBudget", () => {
   it("allows a run that fits both limits", () => {

@@ -36,6 +36,31 @@ export interface BudgetUsage {
   items: number;
 }
 
+/** One row of the usage query, as the database returns it. */
+export interface UsageRow {
+  total_items: number | null;
+  /** `result.chargedItems`: bookmarks the run was billed for. Absent on old rows. */
+  chargedItems?: number | null;
+}
+
+/**
+ * Sum a window of job rows into usage.
+ *
+ * `charged` is how many bookmarks the run was billed for, which is `0` for a
+ * replayed apply: it writes the decisions a preview already paid for and makes
+ * no model call, so counting its `total_items` would charge the same bookmarks
+ * twice. Rows written before the field existed fall back to `total_items`.
+ */
+export function sumUsage(rows: readonly UsageRow[]): BudgetUsage {
+  return rows.reduce<BudgetUsage>(
+    (usage, row) => ({
+      jobs: usage.jobs + 1,
+      items: usage.items + (row.chargedItems ?? row.total_items ?? 0),
+    }),
+    { jobs: 0, items: 0 },
+  );
+}
+
 export interface BudgetDecision {
   allowed: boolean;
   reason: "jobs" | "items" | null;

@@ -201,8 +201,10 @@ defence is layered, because no single layer is sufficient:
 6. **Blast-radius cap.** `file_bookmarks` and `tag_bookmarks` refuse more than
    `MAX_DIRECT_MUTATIONS` (25) ids per call and point at the durable job, which
    is Pro-gated, budgeted, one-at-a-time and undoable. The `start_organization`
-   tool also re-checks the Pro plan and the AI opt-out, because the tool is a
-   second entrance to the same spend.
+   and `preview_organization` tools also re-check the Pro plan and the AI
+   opt-out, and `apply_preview` goes through `applyPreviewForUser`, which owns
+   the same gates as the HTTP apply route — because a tool is a second entrance
+   to the same spend.
 7. **Redaction before egress.** `src/lib/ai/redact.ts` strips emails, phone
    numbers, pasted credentials and secret query parameters from every prompt
    payload (`bookmarkDigest`, briefs, chat tool results). None of it is needed to

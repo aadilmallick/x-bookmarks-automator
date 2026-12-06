@@ -10,7 +10,7 @@ import {
   JobStartError,
   startOrganizationJob,
 } from "@/lib/ai/jobs/start";
-import { listActiveJobs } from "@/lib/ai/jobs/store";
+import { listActiveJobs, listRecentJobs } from "@/lib/ai/jobs/store";
 
 export const dynamic = "force-dynamic";
 /** Starting a run only enqueues it; the work happens in the workflow. */
@@ -76,14 +76,25 @@ export async function POST(request: Request) {
   }
 }
 
-/** Active jobs for the current user, so the UI can reattach after a reload. */
+/**
+ * Jobs for the current user.
+ *
+ * `jobs` is what is queued or running, so a reload reattaches to a live run.
+ * `recent` is the newest few finished rows, so a **preview** that finished while
+ * the tab was closed still has a way back to its Apply button — the card is the
+ * only place that button exists, and losing it loses a run the user paid for.
+ * Three is enough for the resume picker and keeps the payload small.
+ */
 export async function GET() {
   const auth = await getAuthContext();
   if (!auth) return jsonError("Sign in to view AI jobs.", 401);
 
   try {
-    const jobs = await listActiveJobs(auth.supabase, auth.user.id);
-    return jsonOk({ jobs });
+    const [jobs, recent] = await Promise.all([
+      listActiveJobs(auth.supabase, auth.user.id),
+      listRecentJobs(auth.supabase, auth.user.id, 3),
+    ]);
+    return jsonOk({ jobs, recent });
   } catch (error) {
     console.error("[ai/jobs] list failed", error instanceof Error ? error.message : error);
     return jsonError("Could not load AI jobs.", 500);

@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   instructions: "",
   options: null as Record<string, unknown> | null,
   text: "",
+  usage: null as { inputTokens?: number; outputTokens?: number } | null,
   fail: false,
 }));
 
@@ -16,7 +17,7 @@ vi.mock("ai", () => ({
     state.instructions = options.instructions;
     state.options = options as unknown as Record<string, unknown>;
     if (state.fail) throw new Error("gateway unavailable");
-    return { text: state.text };
+    return { text: state.text, usage: state.usage };
   },
 }));
 
@@ -50,6 +51,7 @@ beforeEach(() => {
   state.instructions = "";
   state.options = null;
   state.text = "";
+  state.usage = null;
   state.fail = false;
 });
 
@@ -60,21 +62,37 @@ describe("buildOrganizePlan", () => {
       folders: [{ name: "Grow on X" }, { name: "AI/ML" }],
     });
 
-    const plan = await buildOrganizePlan(args);
+    const planned = await buildOrganizePlan(args);
 
-    expect(plan?.summary).toBe("Two themes");
-    expect(plan?.folders.map((folder) => folder.name)).toEqual(["Grow on X", "AI/ML"]);
-    expect(plan?.folders[0]?.color).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(plan?.folders[0]?.description.length).toBeGreaterThan(0);
-    expect(plan?.tags).toEqual([]);
+    expect(planned?.plan.summary).toBe("Two themes");
+    expect(planned?.plan.folders.map((folder) => folder.name)).toEqual(["Grow on X", "AI/ML"]);
+    expect(planned?.plan.folders[0]?.color).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(planned?.plan.folders[0]?.description.length).toBeGreaterThan(0);
+    expect(planned?.plan.tags).toEqual([]);
   });
 
   it("reads a plan out of fenced JSON", async () => {
     state.text = 'Here you go:\n```json\n{"summary":"s","folders":[{"name":"AI/ML"}],"tags":[]}\n```';
 
     await expect(buildOrganizePlan(args)).resolves.toMatchObject({
-      folders: [{ name: "AI/ML" }],
+      plan: { folders: [{ name: "AI/ML" }] },
     });
+  });
+
+  it("reports what the turn spent, when the provider says", async () => {
+    state.text = '{"summary":"s","folders":[{"name":"AI/ML"}],"tags":[]}';
+    state.usage = { inputTokens: 1200, outputTokens: 40 };
+
+    await expect(buildOrganizePlan(args)).resolves.toMatchObject({
+      tokens: { input: 1200, output: 40 },
+    });
+  });
+
+  it("omits tokens when the provider reported none", async () => {
+    state.text = '{"summary":"s","folders":[{"name":"AI/ML"}],"tags":[]}';
+
+    const planned = await buildOrganizePlan(args);
+    expect(planned?.tokens).toBeUndefined();
   });
 
   it("makes exactly one model call", async () => {

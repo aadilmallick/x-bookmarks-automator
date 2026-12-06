@@ -408,9 +408,10 @@ return toServerSentEventsResponse(stream, { abortController });
   everywhere else. Nothing here needs a second provider key.
 - **Tools** (`src/lib/ai/chat/tools.ts`) are user-scoped and small:
   `search_bookmarks`, `list_taxonomy`, `file_bookmarks`, `tag_bookmarks`,
-  `create_folder`, `start_organization`, `job_status`. Every one takes `userId`
-  from the session inside a closure, so the model cannot reach another vault
-  even if it invents arguments.
+  `create_folder`, `start_organization`, `preview_organization`, `apply_preview`,
+  `job_status`. Every one takes `userId` from the session inside a closure, so
+  the model cannot reach another vault even if it invents arguments. The two new
+  ones are the button flow in tool form — see §18.7.
 - **No persistence.** The browser holds the transcript; the route is stateless.
   Reloading the tab clears the chat, which is deliberate — the drawer is for
   acting on the vault, and every action is already visible in the grid.
@@ -535,6 +536,8 @@ batches; auto-tag runs tag batches straight away. `planStep`, `routeStep` and
 | `MAX_JOB_BOOKMARKS` (`scope.ts`) | 300 | Upper bound on one job's cost |
 | `BOOKMARKS_PER_STEP` | 24 | One checkpoint per 24 bookmarks (one Jev wave each) |
 | `DECISION_CONCURRENCY` | 4 | Measured sweet spot; 4 parallel = ≈220 ms |
+| `DECISION_TIMEOUT_MS` (`decision.ts`) | 15 s | ~90× the measured 170 ms; a hung call must not hold a step |
+| `PREVIEW_MAX_AGE_HOURS` (`preview.ts`) | 24 | Long enough to read the card, short enough that the vault is the same |
 | Long-poll cap | 12 s | Comfortably under the 20 s proxy timeout |
 | Poll tick | 600 ms | Near-realtime without hammering Postgres |
 
@@ -580,6 +583,10 @@ its own final counts ("Stopped after 12 of 26") instead of freezing on
 
 **Reattach.** The dashboard renders the newest running job for the user on load,
 so a reload (or a second tab) picks the job back up mid-run instead of losing it.
+Finished previews resume the same way: `GET /api/ai/jobs` returns the newest few
+rows as `recent`, and the card adopts the newest still-applicable preview when
+nothing is running (`pickResumablePreview`, §17.3). Before that, closing the tab
+during a 90-second preview lost the Apply button for work the user had paid for.
 
 ---
 
@@ -590,7 +597,7 @@ What has actually been run, on the live Gateway and against a real vault:
 | Check | Result |
 | --- | --- |
 | `bunx tsc --noEmit`, `bun run lint`, `bun run build` | clean |
-| `bun run test` | 228 unit tests (routing, plan normalisation, coercion, progress maths, job log, planner, tagger, chat quota, budget, redaction, telemetry, eval scoring, prompt framing, undo records) |
+| `bun run test` | 298 unit tests (routing, plan normalisation, coercion, progress and rank maths, job log, planner, tagger, chat tools and quota, budget and usage, redaction, telemetry and tokens, eval scoring, preview age/resume, replay mapping, prompt framing, undo records) |
 | Sync (real X account) | 215 inserted across 4 pages, `stoppedReason: "complete"`; vault went 100 → 315 |
 | Auto-sort, disposable user (workflow smoke test) | 3 folders planned from 3 bookmarks, levels 2/3/3, events in order |
 | Auto-tag, disposable user | 0 folders, 3 tags, 3 tag links (measured on the plan + Jev design) |
@@ -726,6 +733,14 @@ bookmarks and pay twice.
   `evaluateBudget({ chargeItems: false })`: the bookmark allowance is untouched,
   the run count still applies. Refusing a 300-bookmark apply because the
   bookmark budget was spent would block work that spends nothing.
+- **…and the usage count agrees.** Exempting the *check* was only half the job:
+  `recentJobUsage` summed `total_items`, so a preview (300 billed) plus its apply
+  (300 unbilled) still consumed 600 of the next run's allowance. `createJob` now
+  stores `result.chargedItems` — `0` for a replay, `totalItems` otherwise — and
+  the usage query projects exactly that field
+  (`.select("total_items, result->chargedItems")`) instead of the whole blob.
+  Rows written before the field existed fall back to `total_items`, so history
+  is not re-read differently. `sumUsage()` is pure and unit-tested (§18.1).
 - `evaluateBudget()` is pure and unit-tested; the database reads live in
   `recentJobUsage()`.
 
@@ -753,11 +768,19 @@ Implementation notes that matter:
   folder is the `preview:<slug>` placeholder, so counts resolve in one map.
 - `routeStep` / `tagStep` make the identical decision and skip the write.
 - `finalizeStep` writes `status: "succeeded"`, `dry_run: true`, the preview, the
-  **approved plan** (`result.plan`, names/descriptions/colors, no ids) and — for
-  an auto-sort preview that decided every queued bookmark — the **per-bookmark
-  choices** it made (`result.assignments`); message is "Preview ready — nothing
-  was changed". A canceled preview stays canceled and stores no assignments,
-  because half a preview is not something Apply should silently finish.
+  **approved plan** (`result.plan`, names/descriptions/colors, no ids) and the
+  **per-bookmark choices** it made (`result.assignments`); message is "Preview
+  ready — nothing was changed". The choices are stored whenever there is at least
+  one, even if a flaky decision left gaps (partial replay lives in the next
+  paragraph).
+  A canceled preview stays canceled and stores no assignments, because half a
+  preview the user stopped is not something Apply should silently finish.
+- **`finalizeStep` merges three fields; it never replaces `result`.** `createJob`
+  writes the queued ids, the scope and `chargedItems` on the row, and an apply and
+  the budget read all three back. `LoadedJob.carried` is exactly that
+  `Pick<JobResult, …>`, and finalize spreads it *under* its own counts. Replacing
+  the whole blob was a real bug that broke every apply and doubled the budget
+  charge — §19 has the live run that found it.
 - `POST /api/ai/jobs/:id/apply` replays the preview's **stored** scope (kind +
   bookmark ids + instruction), **its stored plan** and **its stored choices** as a
   real run. `loadJobStep` re-validates the plan with `coercePlan` and the choices
@@ -784,6 +807,28 @@ folders, counts and samples come out identical to what the user approved. Both
 side cases are explicit rather than silent: a slug the approved plan no longer has
 leaves those bookmarks alone and logs a warning, and a batch where none of the
 preview's bookmarks still exist fails the job instead of reporting "Sorted 0".
+
+**One preview, one apply.** `applyPreviewForUser` marks the preview
+`result.appliedAt` / `result.appliedJobId` once the run exists, so a second
+Apply — from a resumed card, a second tab, or the chat tool — is refused with
+`409` rather than queueing the same decisions again. Undo does not clear the
+marker: re-applying is a fresh preview, not a reset.
+
+**Previews expire.** `PREVIEW_MAX_AGE_HOURS = 24`, with pure
+`previewAgeHours` / `previewIsStale` helpers in `src/lib/ai/jobs/preview.ts`.
+Deterministic replay removed the accident that used to protect a stale apply:
+re-deciding at least looked at the vault again, while a replay files exactly what
+that preview saw. A preview older than a day is refused with `409` and a message
+saying to preview again; the card shows the age from the start ("Previewed 2h
+ago") so the refusal is never a surprise. A preview with an unreadable timestamp
+counts as fresh — the row is the only record of work already paid for.
+
+**A preview survives the tab.** `GET /api/ai/jobs` now returns the newest three
+jobs as well as the active one, and `useAiJob.refresh()` adopts
+`data.jobs[0] ?? pickResumablePreview(data.recent)`.
+The picker only accepts a succeeded dry run that stored a preview, and skips
+undone, applied and stale rows, so resuming the card can never offer work that
+is already done or no longer valid.
 
 Auto-tag has neither a plan nor a routing step (each batch proposes and assigns
 its own tags), so applying an auto-tag preview re-runs the batches over the same
@@ -886,17 +931,172 @@ owner, and the billing trigger keeps plan columns untouched.
 | UI | `src/components/ai/{job-card,use-ai-job,ai-settings}.tsx`, `src/components/bulk-action-bar.tsx`, `src/app/(app)/settings/page.tsx` |
 
 Verified on this build: `bunx tsc --noEmit`, `bun run lint`, `bun run test`
-(**243 tests, 23 files**), `bun run build` (workflow compiled; `/settings`,
+(**303 tests, 28 files**), `bun run build` (workflow compiled; `/settings`,
 `/api/ai/jobs/[id]/apply` and `/[id]/undo` present), migration applied to the
-remote project. `readAssignments` / `replayTargets` are covered by
-`tests/unit/ai-assignments.test.ts`.
+remote project. The replay mapping and its partial split are covered by
+`tests/unit/ai-assignments.test.ts`; ranks by `ai-ranks.test.ts`; token plumbing
+by `ai-tokens.test.ts`; preview age, resume and the applied marker by
+`ai-preview.test.ts`; the new chat tools by `ai-chat-tools.test.ts`; the result
+merge (below) by `ai-finalize.test.ts`.
 
-**Not verified:** the dry-run branch, the preview→apply replay, the undo endpoint
-and the post-sync follow-up have not been exercised end to end against live data
-— they need a bookmark set and a paid run. That a replayed apply writes the exact
-rows a preview counted is therefore covered only by the pure replay mapping, not
-by a live comparison. The 25/1,200 budget and the single-job index were validated
-by unit tests and the migration, not by a live two-tab race.
+**Verified against live data** (§19): a real preview, its apply and an undo, on
+the Pro account, comparing every bookmark row before and after. The
+`result->chargedItems` projection was also run as a bare PostgREST query first,
+because a rejected projection would have failed every job start.
+
+**Still not verified:** the *partial* replay path (a preview whose decision was
+lost to a failed call, then applied — unit-tested only), a cancel landing mid-run,
+the chat tools' preview→confirm→apply turn with a real model, the card's resume
+and stale states in a browser, and a genuine two-tab race on the single-job index.
+
+---
+
+## 18. Hardening pass: spend truth, order continuity, and the agent's apply
+
+Seven changes from re-reading the replay work with fresh eyes. None of them adds
+product surface; each closes a way the happy path could quietly lie.
+
+### 18.1 The budget counts what was actually spent
+
+`sumUsage(rows)` (`budget.ts`, pure) sums each job's billed count
+(`result.chargedItems`, falling back to `total_items` for rows written before it
+existed). The query projects that one field — `result->chargedItems` — rather
+than the whole blob: a preview's `result` carries every decision it made, and
+summing in JavaScript would move megabytes to add one integer per row. The
+arithmetic is tested directly, because it decides who can run.
+
+### 18.2 `ai_order` continues instead of restarting
+
+`curriculumOrder(level, rank)` packs the level and rank into one integer, but the
+rank counter started empty on every run, so two runs into the same folder and
+level produced the same orders — and `order by ai_order, created_at desc`
+interleaved them by arrival date instead of by curriculum. `materializeStep` now
+reads the plan's folders for their existing `ai_level`/`ai_order` and seeds the
+counters with `seedRanks` (pure, tested), so a later run appends after the
+earlier one. A dry run seeds nothing: it writes no order, and its apply seeds its
+own after the folders are real.
+
+### 18.3 Every routing call is bounded
+
+`decide()` had no `abortSignal`, while the planner and the tagger both bounded
+theirs, so a hung provider held a routing step until the platform killed it — and
+because a failed decision is deliberately skipped, the symptom was a bookmark
+that silently did not move. Each call now gets
+`abortSignal: AbortSignal.timeout(DECISION_TIMEOUT_MS)` and `maxRetries: 1`
+(not the SDK default of 2: the retry that overruns a step is the one that keeps
+retrying a stuck provider). Concurrency and skip-on-failure are unchanged.
+
+### 18.4 Tokens, not only calls
+
+`PhaseTiming` carries optional `tokens: { input, output }`. The planner and the
+tagger pass on what the provider reported, routing sums its per-decision usage,
+and `describeTelemetry` prints `9 model calls · 12.4k tokens · 41s`. A missing
+usage report stays absent rather than becoming `0`, because "unknown" and "free"
+are different claims. There is no price table: tokens are the spend unit that can
+be reported honestly without inventing a per-model rate.
+
+### 18.5 The eval runs on real runs
+
+`evaluateTagRun` only ran from `scripts/ai-eval.ts` on a 12-bookmark fixture, so
+a live regression in coverage or vocabulary sprawl stayed invisible until
+somebody remembered the script. `tagStep` now scores every batch it processes
+(`tagBatchMetrics` + `evaluateTagRun`), the workflow dedupes failures across
+batches, and `finalizeStep` records them as `result.eval.failures` plus a single
+"Quality check" warning line. It costs nothing: those counts were already
+computed for the run.
+
+### 18.6 A preview survives the tab
+
+The card is the only place Apply exists, and `refresh()` reattached only active
+jobs, so a preview finishing while the tab was closed was paid for and then
+unreachable. `GET /api/ai/jobs` returns `recent` (newest 3), and the card adopts
+`jobs[0] ?? pickResumablePreview(recent)` — a succeeded dry run with a preview
+that is not undone, applied or stale. With `appliedAt` and
+`PREVIEW_MAX_AGE_HOURS`, resuming can neither re-queue work nor apply a vault
+that has moved on.
+
+### 18.7 The agent previews before it applies
+
+`start_organization` was the only bulk tool, so the conversational path was the
+one path that could spend without a preview. `preview_organization` is the same
+call with `dryRun: true`; `apply_preview` delegates to `applyPreviewForUser`, the
+helper the HTTP route also uses, so ownership, plan, opt-out, staleness,
+already-applied and budget are enforced once. They live in the helper rather
+than in the route for the reason §17.2 gives about budgets: a second entrance to
+the same spend must not be a way around the gates. `CHAT_SYSTEM_PROMPT` tells the
+agent to preview, report the counts, and call `apply_preview` only after the user
+confirms in a later message; a refusal is relayed, never retried.
+
+The trust boundary is unchanged: the model can only name a `previewId` that a
+tool returned, and `getJobForUser` scopes it to the caller — so a poisoned
+bookmark cannot point the agent at someone else's preview.
+
+---
+
+## 19. Live verification: the blob finalize was throwing away
+
+Everything in §17–18 was covered by pure tests, and one of them was still wrong.
+This is the run that settled it:
+
+1. **The projection, alone, first.**
+   `GET /rest/v1/ai_jobs?select=total_items,result->chargedItems` answered
+   `200 [{"total_items":16,"chargedItems":null}, …]`. PostgREST accepts the
+   `->` projection and returns the field **unprefixed** (`chargedItems`, not
+   `result->chargedItems`) — which is exactly the key `UsageRow` reads. Rows
+   written before the field existed come back `null` and fall back to
+   `total_items`. Worth testing alone: a rejected projection would make
+   `recentJobUsage` throw, and every job start would answer 500.
+2. **A real preview** (`POST /api/ai/jobs { dryRun: true }`, 6 bookmarks) — 9.3s
+   planning, 0.5s routing, `chargedItems: 6`, six stored assignments.
+3. **Apply answered `409 "That preview has no bookmarks to apply."`** — on a
+   preview that had just succeeded.
+
+**The bug.** `finalizeStep` built its result as
+`{ processed, foldersCreated, tagsCreated, tagLinks, … }` and wrote it whole. That
+is a *replacement*, and `createJob`'s blob is where the queued ids, the scope and
+`chargedItems` live. So the moment a preview finished it lost the three fields its
+apply needs, and the moment any run finished it lost its billing marker — which
+made `sumUsage` fall back to `total_items` and charge a replayed apply for the
+bookmarks it did not spend a call on. Two failures from one `update`.
+
+**The fix.** `LoadedJob.carried` holds the three fields a finished row must keep —
+`Pick<JobResult, "bookmarkIds" | "scope" | "chargedItems">` — built once in
+`loadJobStep` from `readJobResult`, and `finalizeStep` spreads it under its own
+counts: `{ ...job.carried, processed, foldersCreated, tagsCreated, tagLinks }`.
+The run's numbers win, the three fields survive.
+
+**Why three fields and not the whole blob.** The obvious repair — carry the
+loaded `result` and spread all of it — also re-attaches the approved plan and the
+per-bookmark assignments to every finished run. Nothing reads either after the
+run; measured on the live rows they were **2,090 of the apply row's 3,029 bytes**
+(plan 1,377, assignments 713) for six bookmarks, i.e. tens of KB on a 400-item
+run, in a column the card long-polls. With the closed set the same finished run is
+**794 bytes**. Carrying a closed set keeps the invariant
+visible in the type: if a fourth field is ever needed after finalize, the
+compiler asks for it. `tests/unit/ai-finalize.test.ts` pins a preview, a replayed
+apply, a canceled run, and that `plan`/`assignments` do not come back.
+
+**The rows already written.** The fix leaves the pre-fix rows broken, and one of
+them was still resumable: a preview blob with no ids, which `pickResumablePreview`
+would offer an Apply that could only 409. It now also requires
+`result.bookmarkIds.length > 0` — the same rule as the staleness check, for the
+same reason: never render a button whose only outcome is an error.
+`ai-preview.test.ts` covers that row.
+
+**Re-run, same account and bookmarks:**
+
+| Step | Observed |
+| --- | --- |
+| Preview | `succeeded`, 6/6, blob keeps `bookmarkIds` (6), `scope`, `chargedItems: 6`, 6 assignments |
+| Apply | `202`, new job `chargedItems: 0`, `succeeded`, "Sorted 6 bookmarks", telemetry `plan: 0 calls, route: 0 calls` — the replay made no model call |
+| Fidelity | all 6 bookmarks landed in the folder **and** level the preview named |
+| Ranks | `ai_order` continued the folders: 3004, 3005, 3008, 3009, 3010 (and 3046 in the folder already at 3045), instead of restarting at 3000 |
+| Re-apply | `409 "That preview has already been applied."` with `details.jobId` |
+| Undo | `200 { bookmarks: 6, foldersDeleted: 0 }`, and every row matched its captured before-state exactly |
+| Budget | window summed **12** billed bookmarks from three runs (6 + 6 previews + 0 replay) where a naive `total_items` sum gives 18 |
+
+The 0-call apply is the part that matters most: it is what makes "apply costs
+nothing" a measurement rather than an intention.
 
 ---
 

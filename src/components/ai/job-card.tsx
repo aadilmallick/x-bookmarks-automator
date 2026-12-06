@@ -6,8 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/feedback";
 import { formatElapsed } from "@/lib/ai/jobs/progress";
 import { JOB_LABELS, isActiveJob, readJobResult, type AiJob } from "@/lib/ai/jobs/types";
+import { previewAgeHours, previewAppliedAt, previewIsStale } from "@/lib/ai/jobs/preview";
 import { describeTelemetry, isRunTelemetry } from "@/lib/ai/telemetry";
 import { cn } from "@/lib/utils";
+
+/** "12m", "3h", "2d": how long ago a preview was made, for the card's one line. */
+function ageLabel(hours: number): string {
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
+  if (hours < 48) return `${Math.round(hours)}h`;
+  return `${Math.round(hours / 24)}d`;
+}
 
 /**
  * Floating card for a durable AI job.
@@ -53,6 +61,11 @@ export function JobCard({
   const preview = result.preview ?? null;
   const undone = Boolean(result.undoneAt);
   const telemetry = isRunTelemetry(result.telemetry) ? result.telemetry : null;
+  // A preview is a promise about one vault state: show its age, and never offer
+  // Apply for one that is already applied or too old for the server to accept.
+  const appliedAt = previewAppliedAt(job);
+  const previewAge = preview ? previewAgeHours(job) : null;
+  const previewStale = Boolean(preview) && !appliedAt && previewIsStale(job);
 
   // Keep the newest line visible without stealing the page scroll.
   useEffect(() => {
@@ -64,7 +77,7 @@ export function JobCard({
 
   const visible = log.slice(-6);
   const progress = job?.progress ?? 0;
-  const showApply = Boolean(preview) && !active && !undone;
+  const showApply = Boolean(preview) && !active && !undone && !appliedAt && !previewStale;
   const showUndo = Boolean(job?.status === "succeeded") && !undone && !preview;
 
   return (
@@ -152,9 +165,23 @@ export function JobCard({
 
       {preview && !active ? (
         <div className="mt-2 space-y-1 border-t px-3 pt-2">
-          <p className="text-[10.5px] font-medium uppercase tracking-wide text-[var(--muted)]">
-            Would change {preview.bookmarks} bookmark{preview.bookmarks === 1 ? "" : "s"}
+          <p className="flex items-center justify-between gap-2 text-[10.5px] font-medium uppercase tracking-wide text-[var(--muted)]">
+            <span>
+              Would change {preview.bookmarks} bookmark{preview.bookmarks === 1 ? "" : "s"}
+            </span>
+            {previewAge !== null ? (
+              <span className="shrink-0 font-normal normal-case tracking-normal">
+                previewed {ageLabel(previewAge)} ago
+              </span>
+            ) : null}
           </p>
+          {appliedAt ? (
+            <p className="text-[10.5px] text-[var(--brand)]">Already applied.</p>
+          ) : previewStale ? (
+            <p className="text-[10.5px] text-[var(--danger)]">
+              Too old to apply — preview again to file these.
+            </p>
+          ) : null}
           {preview.folders.slice(0, 4).map((folder) => (
             <p key={folder.name} className="flex items-center justify-between gap-2 text-[11px]">
               <span className="truncate">

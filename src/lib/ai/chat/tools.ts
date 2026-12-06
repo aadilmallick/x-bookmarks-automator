@@ -11,7 +11,9 @@ import { ensureFolder } from "@/lib/ai/planner";
 import { mutationLimitNote, summarizeBookmark } from "@/lib/ai/chat/guard";
 import { EmptyScopeError, resolveJobScope } from "@/lib/ai/jobs/scope";
 import { startOrganizationJob } from "@/lib/ai/jobs/start";
+import { applyPreviewForUser } from "@/lib/ai/jobs/apply-preview";
 import { getJobForUser } from "@/lib/ai/jobs/store";
+import { readJobResult } from "@/lib/ai/jobs/types";
 import { FOLDER_COLORS } from "@/lib/ai/plan";
 import { normalizeTag, slugToLabel } from "@/lib/slug";
 import type { Folder, Tag } from "@/lib/types";
@@ -23,9 +25,11 @@ import type { Folder, Tag } from "@/lib/types";
  * reach a row the user does not own — the model does not have to be trusted
  * with authorization, only with intent.
  *
- * The tool set is deliberately small (seven). Every tool result costs a model
+ * The tool set is deliberately small (nine). Every tool result costs a model
  * turn, and on the free Gateway models a turn is ~4s, so breadth here is
- * directly felt as latency.
+ * directly felt as latency. The two organization tools are split into preview
+ * and apply only because that is the one flow where spending without a
+ * confirmation would be indefensible.
  */
 
 export interface ChatToolDeps {
@@ -229,23 +233,33 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
     return { name: folder.name, created: folder.created };
   });
 
-  const startOrganization = toolDefinition({
-    name: "start_organization",
-    description:
-      "Start a background auto-sort (folders + curriculum order) or auto-tag job. Returns a jobId; the user sees progress in the job card.",
-    inputSchema: z.object({
-      kind: z.enum(["auto-sort", "auto-tag"]),
-      scope: z
-        .enum(["selection", "folder", "inbox", "all"])
-        .describe("selection needs bookmarkIds; folder needs folderName."),
-      bookmarkIds: z.array(z.string().uuid()).max(300).nullish(),
-      folderName: z.string().max(80).nullish(),
-      instruction: z.string().max(500).nullish(),
-    }),
-  }).server(async (input) => {
+  const organizationInput = z.object({
+    kind: z.enum(["auto-sort", "auto-tag"]),
+    scope: z
+      .enum(["selection", "folder", "inbox", "all"])
+      .describe("selection needs bookmarkIds; folder needs folderName."),
+    bookmarkIds: z.array(z.string().uuid()).max(300).nullish(),
+    folderName: z.string().max(80).nullish(),
+    instruction: z.string().max(500).nullish(),
+  });
+
+  type OrganizationInput = z.infer<typeof organizationInput>;
+
+  /**
+   * Start an organization run, preview or real.
+   *
+   * One body for both tools: the gates, the Pro check and the scope resolution
+   * must be identical whether the run will write or only report, otherwise
+   * "preview" becomes a cheaper way in than the real thing.
+   */
+  async function startOrganization(
+    input: OrganizationInput,
+    dryRun: boolean,
+  ): Promise<{ ok: boolean; jobId?: string; kind?: string; bookmarks?: number; note: string }> {
     // The tool must honour the same gates as the HTTP route it stands in for:
     // without this, the chat agent would be a way around the Pro gate and the
-    // user's AI opt-out.
+    // user's AI opt-out. A preview is a full run with writes suppressed, so it
+    // is still a spend and gets the same checks.
     const profile = await getProfile(supabase, userId);
     if (!isAiEnabled(profile)) return { ok: false, note: AI_OPT_OUT_MESSAGE };
     if (!isActiveSubscription(profile)) {
@@ -276,6 +290,7 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
         ids: resolved.ids,
         scope: resolved.scope,
         instruction: input.instruction ?? null,
+        dryRun,
       });
 
       return {
@@ -283,7 +298,9 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
         jobId: job.id,
         kind: input.kind,
         bookmarks: resolved.ids.length,
-        note: "Running in the background. Progress appears in the job card.",
+        note: dryRun
+          ? "Preview started — nothing has been changed. Poll job_status with this id; once it finishes it reports the folders and counts. Call apply_preview only if the user confirms."
+          : "Running in the background. Progress appears in the job card.",
       };
     } catch (error) {
       if (error instanceof EmptyScopeError) return { ok: false, note: error.message };
@@ -292,15 +309,60 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
         note: error instanceof Error ? error.message : "Could not start that job.",
       };
     }
+  }
+
+  const startOrganizationTool = toolDefinition({
+    name: "start_organization",
+    description:
+      "Start a background auto-sort (folders + curriculum order) or auto-tag job that really writes. Use this only when the user asks to run it now; otherwise preview_organization first.",
+    inputSchema: organizationInput,
+  }).server(async (input) => startOrganization(input, false));
+
+  const previewOrganization = toolDefinition({
+    name: "preview_organization",
+    description:
+      "Dry run: compute what an auto-sort or auto-tag run would do and store it, changing nothing. Returns a jobId; poll job_status for the folders and counts, then apply_preview once the user confirms.",
+    inputSchema: organizationInput,
+  }).server(async (input) => startOrganization(input, true));
+
+  const applyPreview = toolDefinition({
+    name: "apply_preview",
+    description:
+      "Apply a preview the user has confirmed. Files the bookmarks exactly as the preview showed, with no new model calls. Refuses a stale, undone or already-applied preview.",
+    inputSchema: z.object({
+      previewId: z
+        .string()
+        .uuid()
+        .describe("The jobId preview_organization returned."),
+    }),
+  }).server(async (input) => {
+    // Every gate, the ownership check and the budget live in the helper, so this
+    // tool cannot be a cheaper path than the button that calls the same helper.
+    const outcome = await applyPreviewForUser({ supabase, userId, previewId: input.previewId });
+    if (!outcome.ok) {
+      return { ok: false, status: outcome.status, note: outcome.error };
+    }
+
+    return {
+      ok: true,
+      jobId: outcome.job.id,
+      bookmarks: outcome.totalItems,
+      note: "Applying the preview in the background. Progress appears in the job card.",
+    };
   });
 
   const jobStatus = toolDefinition({
     name: "job_status",
-    description: "Check the status and current step of a background job.",
+    description:
+      "Check the status and current step of a background job. A finished preview also reports what it would change.",
     inputSchema: z.object({ jobId: z.string().uuid() }),
   }).server(async (input) => {
     const job = await getJobForUser(supabase, userId, input.jobId);
     if (!job) return { found: false };
+
+    // A preview's counts live on the job row, so this is the one call that lets
+    // the agent report them instead of guessing.
+    const preview = readJobResult(job).preview ?? null;
 
     return {
       found: true,
@@ -311,6 +373,13 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
       total: job.total_items,
       message: job.message,
       error: job.error,
+      preview: preview
+        ? {
+            bookmarks: preview.bookmarks,
+            folders: preview.folders,
+            tags: preview.tags,
+          }
+        : null,
       recent: (job.log ?? []).slice(-6).map((entry) => ({
         label: entry.label,
         detail: entry.detail,
@@ -324,7 +393,9 @@ export function createChatTools({ supabase, userId }: ChatToolDeps) {
     fileBookmarks,
     tagBookmarks,
     createFolder,
-    startOrganization,
+    startOrganizationTool,
+    previewOrganization,
+    applyPreview,
     jobStatus,
   ];
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, errorMessage } from "@/components/lib/client-api";
 import { isActiveJob, type AiJob, type AiJobSnapshot, type JobKind } from "@/lib/ai/jobs/types";
+import { pickResumablePreview } from "@/lib/ai/jobs/preview";
 
 /**
  * Client side of a durable AI job.
@@ -71,13 +72,15 @@ export function useAiJob(options: { onFinished?: (job: AiJob) => void } = {}): U
 
   const running = isActiveJob(job);
 
-  // Reattach to a job that is still running for this user: on load (new tab,
-  // reload) and whenever the chat agent may have started one.
+  // Reattach on load (new tab, reload) and whenever the chat agent may have
+  // started one. Order matters: a live run wins, and only when nothing is running
+  // does the newest still-applicable preview fill the card, which is how a
+  // preview that finished while the tab was closed gets its Apply button back.
   const refresh = useCallback(() => {
-    apiFetch<{ jobs: AiJob[] }>("/api/ai/jobs")
+    apiFetch<{ jobs: AiJob[]; recent?: AiJob[] }>("/api/ai/jobs")
       .then((data) => {
-        const active = data.jobs[0];
-        if (active) setJob((current) => current ?? active);
+        const next = data.jobs[0] ?? pickResumablePreview(data.recent);
+        if (next) setJob((current) => current ?? next);
       })
       .catch(() => {
         /* reattaching is best-effort */

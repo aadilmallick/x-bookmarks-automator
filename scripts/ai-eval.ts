@@ -40,10 +40,11 @@ const FIXTURE: DigestBookmark[] = [
 
 async function main(): Promise<void> {
   const startedAt = Date.now();
-  const batch = await tagBookmarkBatch({
+  const tagged = await tagBookmarkBatch({
     bookmarks: FIXTURE,
     vocabulary: ["ai", "saas", "growth"],
   });
+  const batch = tagged?.batch ?? null;
   const ms = Date.now() - startedAt;
 
   const metrics = tagBatchMetrics(batch, FIXTURE, ["ai", "saas", "growth"]);
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
     JSON.stringify(
       {
         ms,
+        tokens: tagged?.tokens ?? null,
         covered: `${metrics.covered}/${metrics.bookmarks}`,
         coverage: Number(metrics.coverage.toFixed(2)),
         tags: metrics.tags,

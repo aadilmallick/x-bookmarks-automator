@@ -557,8 +557,11 @@ unavailable.
 
 ### `GET /api/ai/jobs`
 
-`{ jobs: AiJob[] }` — the caller's queued/running runs, newest first, at most 5.
-Used to reattach the card after a reload or when the chat tool starts a run.
+`{ jobs: AiJob[], recent: AiJob[] }` — the caller's queued/running runs (newest
+first, at most 5) and their newest 3 jobs of any status. `jobs` reattaches a live
+card after a reload or when the chat tool starts a run; `recent` is what brings
+back a preview that finished while the tab was closed — `pickResumablePreview`
+accepts only a succeeded dry run that is not undone, applied or stale.
 
 ### `GET /api/ai/jobs/:id?wait=0`
 
@@ -586,10 +589,18 @@ folder has no id until the apply creates it. Auto-tag previews carry neither a
 plan nor choices — each batch proposes and assigns its own tags — so their apply
 re-runs the batches over the same ids.
 
-`409` when the job was not a preview, has no bookmarks, or was undone. Otherwise
+A preview that lost a decision to a flaky call still replays: `splitReplay`
+divides each batch into the stored decisions and the gaps, and `routeStep` asks
+the model only about the gaps, so `timing.calls = 0` holds whenever there were
+none.
+
+`409` when the job was not a preview, has no bookmarks, was undone, **was already
+applied** (`details.jobId` names the run that applied it), or is **older than
+`PREVIEW_MAX_AGE_HOURS`** (24, message asks for a fresh preview). Otherwise
 `202 { job, appliedPreviewId, totalItems }` with the usual `409`/`429`/`503`
-spend-guard errors — except that a replay makes no model call, so its `429` can
-only be the daily *run* limit; the bookmark allowance is not charged.
+spend-guard errors — except that a replay makes no model call: its `429` can only
+be the daily *run* limit, and neither the bookmark allowance nor the usage count
+charges it (`result.chargedItems = 0`).
 
 ### `POST /api/ai/jobs/:id/undo`
 
