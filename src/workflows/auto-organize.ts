@@ -1,7 +1,12 @@
 import { buildPreview } from "@/lib/ai/jobs/preview";
 import { stepBatches, totalStepCount } from "@/lib/ai/jobs/progress";
 import type { ResolvedPlan, ResolvedTag } from "@/lib/ai/plan";
-import type { JobPreview, JobUndo, UndoBookmark } from "@/lib/ai/jobs/types";
+import type {
+  JobPreview,
+  JobUndo,
+  PreviewAssignment,
+  UndoBookmark,
+} from "@/lib/ai/jobs/types";
 import { addPhase, emptyTelemetry, finishTelemetry } from "@/lib/ai/telemetry";
 import {
   cancelCheckStep,
@@ -114,6 +119,7 @@ export async function autoOrganizeWorkflow(jobId: string): Promise<{ ok: boolean
       undo: EMPTY_UNDO,
       preview: null,
       approvedPlan: null,
+      assignments: null,
     });
     return { ok: !canceled, processed: 0 };
   };
@@ -198,8 +204,10 @@ async function runAutoTag(
     telemetry: finishTelemetry(telemetry, new Date().toISOString()),
     undo,
     preview,
-    // Auto-tag has no plan step: each batch proposes and assigns its own tags.
+    // Auto-tag has no plan step: each batch proposes and assigns its own tags,
+    // so there is neither a plan nor per-bookmark routing to replay.
     approvedPlan: null,
+    assignments: null,
   });
 
   return { ok: true, processed };
@@ -237,6 +245,7 @@ async function runAutoSort(
       undo: EMPTY_UNDO,
       preview: null,
       approvedPlan: null,
+      assignments: null,
     });
     return { ok: false, processed: 0 };
   }
@@ -250,6 +259,8 @@ async function runAutoSort(
   let folderCounts: Record<string, number> = {};
   let undo: JobUndo = { ...EMPTY_UNDO, folderIds: materialized.folderIds };
   const samples: JobPreview["samples"] = [];
+  // What a preview decided, kept so Apply can replay it rather than ask again.
+  const decisions: PreviewAssignment[] = [];
 
   for (const [index, ids] of stepBatches(job.ids).entries()) {
     const result = await routeStep({
@@ -260,6 +271,9 @@ async function runAutoSort(
       stepIndex: index + 2,
       totalSteps,
       processedSoFar: processed,
+      // Only an apply carries these, and `loadJobStep` keeps them only when it
+      // also kept the plan; a fresh run decides for itself.
+      assignments: job.assignments,
     });
 
     telemetry = addPhase(telemetry, result.timing.phase, result.timing.ms, result.timing.calls);
@@ -279,7 +293,12 @@ async function runAutoSort(
       tagLinks: [],
     });
     if (samples.length < 5) samples.push(...result.samples.slice(0, 5 - samples.length));
+    if (job.dryRun) decisions.push(...result.assignments);
   }
+
+  // Only a preview that decided every queued bookmark is replayable. A stopped
+  // one would otherwise make Apply quietly file half the selection.
+  const replayable = !canceled && decisions.length === job.ids.length ? decisions : null;
 
   const preview = job.dryRun
     ? buildPreview({
@@ -305,9 +324,11 @@ async function runAutoSort(
     telemetry: finishTelemetry(telemetry, new Date().toISOString()),
     undo,
     preview,
-    // A preview stores the plan it showed, so Apply can run exactly that plan
-    // instead of paying for a second planning turn that could invent folders.
+    // A preview stores the plan it showed and every choice it made, so Apply
+    // runs exactly that plan and those choices — no planning call, no routing
+    // calls, and the same folders, counts and samples the user approved.
     approvedPlan: job.dryRun ? planned.plan : null,
+    assignments: job.dryRun ? replayable : null,
   });
 
   return { ok: true, processed };

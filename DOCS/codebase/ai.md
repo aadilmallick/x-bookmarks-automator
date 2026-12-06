@@ -720,6 +720,12 @@ bookmarks and pay twice.
   bookmarks (`AI_DAILY_JOB_LIMIT`, `AI_DAILY_BOOKMARK_LIMIT`). The requested
   bookmarks are counted against the allowance, so a 300-item run cannot slip in
   on the last 100. Over budget → `429`.
+- **A replay is not charged for bookmarks.** An apply carries the preview's
+  plan *and* its per-bookmark choices, which is how `startOrganizationJob` knows
+  the run will write stored decisions and make no model call. It then passes
+  `evaluateBudget({ chargeItems: false })`: the bookmark allowance is untouched,
+  the run count still applies. Refusing a 300-bookmark apply because the
+  bookmark budget was spent would block work that spends nothing.
 - `evaluateBudget()` is pure and unit-tested; the database reads live in
   `recentJobUsage()`.
 
@@ -746,18 +752,42 @@ Implementation notes that matter:
 - A folder's `count` is looked up by the id routing used, which for a planned
   folder is the `preview:<slug>` placeholder, so counts resolve in one map.
 - `routeStep` / `tagStep` make the identical decision and skip the write.
-- `finalizeStep` writes `status: "succeeded"`, `dry_run: true`, the preview and
-  the **approved plan** (`result.plan`, names/descriptions/colors, no ids);
-  message is "Preview ready — nothing was changed". A canceled preview stays
-  canceled.
+- `finalizeStep` writes `status: "succeeded"`, `dry_run: true`, the preview, the
+  **approved plan** (`result.plan`, names/descriptions/colors, no ids) and — for
+  an auto-sort preview that decided every queued bookmark — the **per-bookmark
+  choices** it made (`result.assignments`); message is "Preview ready — nothing
+  was changed". A canceled preview stays canceled and stores no assignments,
+  because half a preview is not something Apply should silently finish.
 - `POST /api/ai/jobs/:id/apply` replays the preview's **stored** scope (kind +
-  bookmark ids + instruction) **and its stored plan** as a real run. `loadJobStep`
-  re-validates the plan with `coercePlan`, and `planStep` returns it without a
-  model call, so Apply creates exactly the folders the preview listed rather than
-  whatever a second planning turn would invent. The client cannot substitute a
-  different selection. Auto-tag has no plan (each batch proposes and assigns its
-  own tags), so applying an auto-tag preview re-runs the batches over the same
-  ids.
+  bookmark ids + instruction), **its stored plan** and **its stored choices** as a
+  real run. `loadJobStep` re-validates the plan with `coercePlan` and the choices
+  with `readAssignments`, and `planStep` returns the plan without a model call,
+  so Apply creates exactly the folders the preview listed rather than whatever a
+  second planning turn would invent. The client cannot substitute a different
+  selection.
+
+**One decision written by name, replayed by id.** A preview's folder might not
+ exist yet, so `result.assignments` stores the **folder slug**, not an id:
+
+```jsonc
+// ai_jobs.result.assignments (auto-sort previews only)
+[{ "bookmarkId": "…", "folder": "saas-marketing", "level": 2, "confidence": 0.81 }]
+```
+
+`replayTargets` (`src/lib/ai/jobs/assignments.ts`, pure) maps each slug onto the
+id the apply's own `materializeStep` just created, and `routeStep` writes those
+rows instead of calling the decision model — `timing.calls` is `0`, so telemetry
+and the job card show an apply that spends nothing, and the run is exempt from
+the bookmark allowance (§17.2) for the same reason. Replay keeps the preview's
+**decision order**, which is what reproduces each bookmark's `ai_order` rung, so
+folders, counts and samples come out identical to what the user approved. Both
+side cases are explicit rather than silent: a slug the approved plan no longer has
+leaves those bookmarks alone and logs a warning, and a batch where none of the
+preview's bookmarks still exist fails the job instead of reporting "Sorted 0".
+
+Auto-tag has neither a plan nor a routing step (each batch proposes and assigns
+its own tags), so applying an auto-tag preview re-runs the batches over the same
+ids.
 
 **Undo.** Every real run captures, before writing, the previous
 `folder_id, ai_level, ai_order, ai_confidence` of each bookmark it touches, the
@@ -849,21 +879,24 @@ owner, and the billing trigger keeps plan columns untouched.
 | --- | --- |
 | Migration | `supabase/migrations/0006_ai_safety.sql` (applied) |
 | Budget/conflict errors | `src/lib/ai/jobs/{budget,errors,start,store}.ts` |
-| Preview/undo | `src/workflows/steps/organize.ts`, `src/workflows/auto-organize.ts`, `src/lib/ai/jobs/{types,undo}.ts` |
+| Preview/undo | `src/workflows/steps/organize.ts`, `src/workflows/auto-organize.ts`, `src/lib/ai/jobs/{types,undo,preview,assignments}.ts` |
 | Routes | `src/app/api/ai/jobs/{route.ts,[id]/apply,[id]/undo}`, `src/app/api/profile/route.ts` |
 | Tools | `src/lib/ai/chat/{tools,guard}.ts`, `src/lib/ai/prompt.ts` |
 | Telemetry/eval/redaction | `src/lib/ai/{telemetry,eval,redact,access}.ts`, `scripts/ai-eval.ts` |
 | UI | `src/components/ai/{job-card,use-ai-job,ai-settings}.tsx`, `src/components/bulk-action-bar.tsx`, `src/app/(app)/settings/page.tsx` |
 
 Verified on this build: `bunx tsc --noEmit`, `bun run lint`, `bun run test`
-(**228 tests, 21 files**), `bun run build` (workflow compiled; `/settings`,
+(**243 tests, 23 files**), `bun run build` (workflow compiled; `/settings`,
 `/api/ai/jobs/[id]/apply` and `/[id]/undo` present), migration applied to the
-remote project.
+remote project. `readAssignments` / `replayTargets` are covered by
+`tests/unit/ai-assignments.test.ts`.
 
-**Not verified:** the dry-run branch, the undo endpoint and the post-sync
-follow-up have not been exercised end to end against live data — they need a
-bookmark set and a paid run. The 25/1,200 budget and the single-job index were
-validated by unit tests and the migration, not by a live two-tab race.
+**Not verified:** the dry-run branch, the preview→apply replay, the undo endpoint
+and the post-sync follow-up have not been exercised end to end against live data
+— they need a bookmark set and a paid run. That a replayed apply writes the exact
+rows a preview counted is therefore covered only by the pure replay mapping, not
+by a live comparison. The 25/1,200 budget and the single-job index were validated
+by unit tests and the migration, not by a live two-tab race.
 
 ---
 

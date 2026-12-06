@@ -58,6 +58,27 @@ describe("evaluateBudget", () => {
     expect(decision.reason).toBe("jobs");
   });
 
+  it("does not charge the bookmark allowance when the run spends none", () => {
+    // A replayed apply reads its decisions back instead of asking the model.
+    const decision = evaluateBudget({
+      usage: { jobs: 4, items: DEFAULT_DAILY_BOOKMARKS },
+      requestedItems: 300,
+      chargeItems: false,
+    });
+    expect(decision.allowed).toBe(true);
+    expect(decision.reason).toBeNull();
+  });
+
+  it("still blocks an uncharged run once the run count is spent", () => {
+    const decision = evaluateBudget({
+      usage: { jobs: DEFAULT_DAILY_JOBS, items: 0 },
+      requestedItems: 300,
+      chargeItems: false,
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toBe("jobs");
+  });
+
   it("describes usage for the operator log", () => {
     const decision = evaluateBudget({ usage: { jobs: 2, items: 40 }, requestedItems: 5 });
     expect(describeBudget(decision)).toContain("2/");

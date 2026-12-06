@@ -14,7 +14,7 @@ import { totalStepCount } from "@/lib/ai/jobs/progress";
 import type { OrganizePlan } from "@/lib/ai/plan";
 import { optionalEnv } from "@/lib/env";
 import { autoOrganizeWorkflow } from "@/workflows/auto-organize";
-import type { AiJob, JobKind } from "@/lib/ai/jobs/types";
+import type { AiJob, JobKind, PreviewAssignment } from "@/lib/ai/jobs/types";
 
 /**
  * Create the durable job row, then hand it to the Workflow runtime.
@@ -46,6 +46,8 @@ export async function startOrganizationJob(args: {
   instruction?: string | null;
   /** An approved plan to run instead of planning again (apply of a preview). */
   plan?: OrganizePlan | null;
+  /** The approved plan's per-bookmark choices, replayed without model calls. */
+  assignments?: PreviewAssignment[] | null;
   /** Compute the plan/preview without writing anything. */
   dryRun?: boolean;
 }): Promise<AiJob> {
@@ -55,9 +57,16 @@ export async function startOrganizationJob(args: {
   const active = await findActiveJob(args.userId);
   if (active) throw new ActiveJobExistsError(active.id);
 
+  // A replayed apply (a preview's plan plus its per-bookmark choices) makes no
+  // model call, so it is not charged against the bookmark allowance. It still
+  // counts as a run, which is what the run limit is for. Both halves are
+  // required, matching `loadJobStep`, which only replays when it has both.
+  const replaying = Boolean(args.plan && args.assignments?.length);
+
   const decision = evaluateBudget({
     usage: await recentJobUsage(args.userId, BUDGET_WINDOW_HOURS),
     requestedItems: args.ids.length,
+    chargeItems: !replaying,
   });
   if (!decision.allowed) {
     console.warn("[ai/jobs] budget exceeded", args.userId, describeBudget(decision));
@@ -72,6 +81,7 @@ export async function startOrganizationJob(args: {
     bookmarkIds: args.ids,
     scope: { ...args.scope, instruction: args.instruction ?? null },
     plan: args.plan ?? null,
+    assignments: args.assignments ?? null,
     dryRun: args.dryRun ?? false,
   });
 

@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { ActiveJobExistsError } from "@/lib/ai/jobs/errors";
 import type { OrganizePlan } from "@/lib/ai/plan";
-import type { JobUndo } from "@/lib/ai/jobs/types";
+import type { JobUndo, PreviewAssignment } from "@/lib/ai/jobs/types";
 import type { Json } from "@/lib/types";
 import { progressPercent, stepLabel } from "@/lib/ai/jobs/progress";
 import {
@@ -44,6 +44,11 @@ export interface CreateJobArgs {
    * so the workflow can skip planning and run exactly this plan.
    */
   plan?: OrganizePlan | null;
+  /**
+   * The preview's per-bookmark decisions, stored so its apply replays them.
+   * Only meaningful together with `plan`.
+   */
+  assignments?: PreviewAssignment[] | null;
   /** Compute-only run: the workflow records a preview and writes nothing. */
   dryRun?: boolean;
 }
@@ -62,7 +67,12 @@ export async function createJob(args: CreateJobArgs): Promise<AiJob> {
       step_label: "Queued",
       message: "Waiting for a worker",
       dry_run: args.dryRun ?? false,
-      result: { bookmarkIds: args.bookmarkIds, scope: args.scope, plan: args.plan ?? null },
+      result: {
+        bookmarkIds: args.bookmarkIds,
+        scope: args.scope,
+        plan: args.plan ?? null,
+        assignments: args.assignments ?? null,
+      },
     })
     .select(JOB_COLUMNS)
     .single<AiJob>();

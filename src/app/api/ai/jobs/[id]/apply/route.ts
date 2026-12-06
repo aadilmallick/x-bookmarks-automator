@@ -17,10 +17,13 @@ export const maxDuration = 60;
 /**
  * Apply a preview.
  *
- * A dry run stores its exact scope **and its plan** on the job, so applying is
- * not "run it again and see what happens": it is the same kind over the same
- * ids, creating the folders the preview listed. The scope is re-resolved by
- * `startOrganizationJob`'s normal path, so ownership and limits still hold.
+ * A dry run stores its exact scope, its **plan** and the **per-bookmark choices**
+ * it made, so applying is not "run it again and see what happens": it is the same
+ * kind over the same ids, creating the folders the preview listed and filing each
+ * bookmark exactly where the preview showed it, with no model call. The scope is
+ * re-resolved by `startOrganizationJob`'s normal path, so ownership and limits
+ * still hold; because the run spends no model call, only the daily *run* count is
+ * charged (see `evaluateBudget({ chargeItems: false })`).
  */
 export async function POST(
   request: Request,
@@ -56,8 +59,10 @@ export async function POST(
       scope: stored.scope ?? {},
       instruction: stored.scope?.instruction ?? null,
       // What the user approved: the workflow plans with this instead of calling
-      // the planner again. Validated in `loadJobStep` before any write.
+      // the planner again, and routes from the stored decisions instead of
+      // deciding again. Both are validated in `loadJobStep` before any write.
       plan: stored.plan ?? null,
+      assignments: stored.assignments ?? null,
       dryRun: false,
     });
 

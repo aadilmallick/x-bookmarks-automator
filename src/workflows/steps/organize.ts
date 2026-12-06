@@ -21,7 +21,13 @@ import {
   type StepProgress,
 } from "@/lib/ai/jobs/store";
 import { curriculumOrder, progressPercent, stepLabel } from "@/lib/ai/jobs/progress";
-import type { JobPreview, JobUndo, UndoBookmark } from "@/lib/ai/jobs/types";
+import { readAssignments, replayTargets, type ReplayTarget } from "@/lib/ai/jobs/assignments";
+import type {
+  JobPreview,
+  JobUndo,
+  PreviewAssignment,
+  UndoBookmark,
+} from "@/lib/ai/jobs/types";
 import type { PhaseTiming, RunTelemetry } from "@/lib/ai/telemetry";
 import { normalizeTag, safeSlug, slugToLabel } from "@/lib/slug";
 import type { Bookmark, Json } from "@/lib/types";
@@ -61,6 +67,14 @@ export interface LoadedJob extends StepProgress {
    * preview showed, not whatever a second planning turn invents.
    */
   plan: OrganizePlan | null;
+  /**
+   * The per-bookmark decisions the preview made, carried by its apply.
+   *
+   * Present only alongside `plan` (an apply of a complete preview). Routing then
+   * replays them instead of deciding again: no model call, and the folders,
+   * counts and samples stay the ones the user approved.
+   */
+  assignments: PreviewAssignment[] | null;
   startedAt: string;
 }
 
@@ -87,6 +101,8 @@ export interface MaterializedPlan {
 export interface RoutedStepResult {
   canceled: boolean;
   processed: number;
+  /** What each processed bookmark was filed into, in decision order. */
+  assignments: PreviewAssignment[];
   /** `${folderId}:${level}` → how many bookmarks are already ordered there. */
   counters: Record<string, number>;
   /** folder id (or `inbox`) → how many this batch filed there. */
@@ -138,11 +154,15 @@ export async function loadJobStep(jobId: string): Promise<LoadedJob | null> {
     bookmarkIds?: string[];
     scope?: { instruction?: string | null } | null;
     plan?: unknown;
+    assignments?: unknown;
   };
   const ids = Array.isArray(stored.bookmarkIds) ? stored.bookmarkIds : [];
   // Re-validated on the way out, so a stored blob can never reach a write
   // unchecked — and an unusable one degrades to a fresh planning turn.
   const plan = stored.plan ? coercePlan(stored.plan) : null;
+  // Replay needs the approved plan too: the decisions name folders by slug, and
+  // only that plan says which folders the apply is supposed to have.
+  const assignments = plan && stored.assignments ? readAssignments(stored.assignments) : null;
   const startedAt = new Date().toISOString();
 
   await updateJob(jobId, {
@@ -167,6 +187,7 @@ export async function loadJobStep(jobId: string): Promise<LoadedJob | null> {
     instruction: stored.scope?.instruction ?? null,
     dryRun: job.dry_run,
     plan,
+    assignments,
     startedAt,
   };
 }
@@ -344,6 +365,8 @@ export async function routeStep(args: {
   stepIndex: number;
   totalSteps: number;
   processedSoFar: number;
+  /** The preview's decisions to replay; `null` means "decide now". */
+  assignments: readonly PreviewAssignment[] | null;
 }): Promise<RoutedStepResult> {
   "use step";
 
@@ -352,6 +375,7 @@ export async function routeStep(args: {
   const unchanged: RoutedStepResult = {
     canceled: false,
     processed: 0,
+    assignments: [],
     counters: args.counters,
     byFolder: {},
     undo: [],
@@ -362,11 +386,24 @@ export async function routeStep(args: {
   if (await isJobCanceled(job.jobId)) return { ...unchanged, canceled: true };
 
   const range = `${processedSoFar + 1}-${processedSoFar + ids.length}`;
+  // A replay is per batch: only this batch's approved choices are applied. One
+  // expression decides it, so the step message and the routing below cannot
+  // disagree about whether a model call is coming.
+  const batchIds = new Set(ids);
+  const replay = args.assignments?.length
+    ? replayTargets({
+        assignments: args.assignments.filter((assignment) => batchIds.has(assignment.bookmarkId)),
+        folders: plan.folders,
+      })
+    : null;
+
   await beginStep(job, {
     step: "route",
     stepIndex,
     totalSteps,
-    message: `Choosing a folder and curriculum rung for ${range}`,
+    message: replay
+      ? `Filing bookmarks ${range} exactly as previewed`
+      : `Choosing a folder and curriculum rung for ${range}`,
     processed: processedSoFar,
   });
 
@@ -380,47 +417,101 @@ export async function routeStep(args: {
   const rows = (data ?? []) as RouteRow[];
   if (rows.length === 0) return unchanged;
 
-  const digest = bookmarkDigest(rows, [], { limit: rows.length, maxChars: 700 });
-  const decisionStartedAt = Date.now();
-  const routed = await routeBookmarkBatch({ bookmarks: digest, plan });
-  const timing: PhaseTiming = {
-    phase: "route",
-    ms: elapsed(decisionStartedAt),
-    calls: routableCalls(digest.length, plan.folders.length),
-  };
-
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
   const folderNameById = new Map(plan.folders.map((folder) => [folder.id, folder.name]));
+  const slugById = new Map(plan.folders.map((folder) => [folder.id, folder.slug]));
+
+  /**
+   * Where each bookmark goes: replayed from the preview, or decided now.
+   *
+   * A replay preserves the preview's order, because that order is what gave each
+   * bookmark its `ai_order` rung within a folder and level.
+   */
+  let targets: ReplayTarget[];
+  let timing: PhaseTiming;
+
+  if (replay) {
+    if (replay.unresolvedFolders.length > 0 && stepIndex === 2) {
+      // The approved plan has no such folder. Those bookmarks are left alone
+      // rather than filed somewhere the user never approved.
+      await appendEvent({
+        jobId: job.jobId,
+        userId: job.userId,
+        kind: "warn",
+        label: "Some approved choices were skipped",
+        detail: `No folder matches: ${replay.unresolvedFolders.slice(0, 5).join(", ")}`,
+      });
+    }
+    targets = replay.targets;
+    // The promise of an apply: no decision call, so no second opinion.
+    timing = { phase: "route", ms: 0, calls: 0 };
+  } else {
+    const digest = bookmarkDigest(rows, [], { limit: rows.length, maxChars: 700 });
+    const decisionStartedAt = Date.now();
+    const routed = await routeBookmarkBatch({ bookmarks: digest, plan });
+    timing = {
+      phase: "route",
+      ms: elapsed(decisionStartedAt),
+      calls: routableCalls(digest.length, plan.folders.length),
+    };
+    targets = routed.map((item) => ({
+      bookmarkId: item.bookmarkId,
+      folderId: item.assignment.folderId,
+      level: item.assignment.level,
+      confidence: item.assignment.confidence,
+    }));
+  }
+
   const counters = { ...args.counters };
   const byFolder: Record<string, number> = {};
   const undo: UndoBookmark[] = [];
   const samples: RoutedStepResult["samples"] = [];
+  const assignments: PreviewAssignment[] = [];
   let processed = 0;
+  let skipped = 0;
 
-  for (const item of routed) {
-    const level = item.assignment.level;
-    const key = `${item.assignment.folderId ?? "inbox"}:${level}`;
+  for (const target of targets) {
+    const previous = rowsById.get(target.bookmarkId);
+    // Gone since the preview, or a decision belonging to another batch: leave it
+    // alone. Re-deciding it would be the model call an apply must not make.
+    if (!previous) {
+      skipped += 1;
+      continue;
+    }
+
+    const level = target.level;
+    const folderId = target.folderId;
+    const folderKey = folderId ?? "inbox";
+    const key = `${folderKey}:${level}`;
     const rank = counters[key] ?? 0;
     counters[key] = rank + 1;
-
-    const previous = rows.find((row) => row.id === item.bookmarkId);
-    const folderKey = item.assignment.folderId ?? "inbox";
     byFolder[folderKey] = (byFolder[folderKey] ?? 0) + 1;
 
-    if (previous) {
-      undo.push({
-        id: previous.id,
-        folder_id: previous.folder_id,
-        ai_level: previous.ai_level,
-        ai_order: previous.ai_order,
-        ai_confidence: previous.ai_confidence,
+    undo.push({
+      id: previous.id,
+      folder_id: previous.folder_id,
+      ai_level: previous.ai_level,
+      ai_order: previous.ai_order,
+      ai_confidence: previous.ai_confidence,
+    });
+    if (samples.length < PREVIEW_SAMPLES) {
+      samples.push({
+        bookmarkId: target.bookmarkId,
+        folder: folderId ? (folderNameById.get(folderId) ?? null) : null,
+        tags: [],
       });
-      if (samples.length < PREVIEW_SAMPLES) {
-        samples.push({
-          bookmarkId: item.bookmarkId,
-          folder: folderNameById.get(folderKey) ?? null,
-          tags: [],
-        });
-      }
+    }
+
+    // Stored by name, not id: an apply resolves the slug against the ids its own
+    // materialise step created.
+    const folderSlug = folderId ? slugById.get(folderId) : null;
+    if (!folderId || folderSlug) {
+      assignments.push({
+        bookmarkId: target.bookmarkId,
+        folder: folderSlug ?? null,
+        level,
+        confidence: Number(target.confidence.toFixed(3)),
+      });
     }
 
     // A dry run decides exactly the same thing and writes none of it.
@@ -432,20 +523,29 @@ export async function routeStep(args: {
     const { error: updateError } = await admin
       .from("bookmarks")
       .update({
-        folder_id: item.assignment.folderId,
+        folder_id: folderId,
         ai_level: level,
         ai_order: curriculumOrder(level, rank),
-        ai_confidence: Number(item.assignment.confidence.toFixed(3)),
+        ai_confidence: Number(target.confidence.toFixed(3)),
       })
-      .eq("id", item.bookmarkId)
+      .eq("id", target.bookmarkId)
       .eq("user_id", job.userId);
 
     if (updateError) {
-      console.warn("[ai/route] update failed", item.bookmarkId, updateError.message);
+      console.warn("[ai/route] update failed", target.bookmarkId, updateError.message);
       continue;
     }
     processed += 1;
   }
+
+  // A replay that files nothing must fail loudly: the alternative is a green
+  // "Sorted 0 bookmarks" over folders the user expects to be full.
+  if (replay && targets.length > 0 && processed === 0) {
+    throw new Error(
+      "The bookmarks in this preview are no longer available, so none of the approved choices could be applied.",
+    );
+  }
+  if (skipped > 0) console.warn("[ai/route] replay skipped", skipped, "decisions");
 
   await updateJob(job.jobId, {
     processed: processedSoFar + processed,
@@ -457,10 +557,12 @@ export async function routeStep(args: {
     }),
     message: job.dryRun
       ? `Previewed ${processedSoFar + processed} of ${job.totalItems}`
-      : `Processed ${processedSoFar + processed} of ${job.totalItems}`,
+      : replay
+        ? `Filed bookmarks ${range} as previewed`
+        : `Processed ${processedSoFar + processed} of ${job.totalItems}`,
   });
 
-  return { canceled: false, processed, counters, byFolder, undo, samples, timing };
+  return { canceled: false, processed, assignments, counters, byFolder, undo, samples, timing };
 }
 
 /**
@@ -680,6 +782,11 @@ export async function finalizeStep(args: {
   preview: JobPreview | null;
   /** The plan a preview showed, stored so Apply can run exactly it. */
   approvedPlan: OrganizePlan | null;
+  /**
+   * The preview's per-bookmark decisions, stored so its apply replays them
+   * instead of paying for a second round of routing calls.
+   */
+  assignments: PreviewAssignment[] | null;
 }): Promise<void> {
   "use step";
 
@@ -715,6 +822,9 @@ export async function finalizeStep(args: {
         telemetry: args.telemetry,
         canceled: stopped || undefined,
         ...(args.approvedPlan ? { plan: args.approvedPlan } : {}),
+        ...(args.assignments && args.assignments.length > 0
+          ? { assignments: args.assignments }
+          : {}),
       } as unknown as Json,
     });
     await appendEvent({

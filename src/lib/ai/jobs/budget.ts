@@ -55,14 +55,24 @@ export function evaluateBudget(args: {
   requestedItems: number;
   jobLimit?: number;
   itemLimit?: number;
+  /**
+   * Charge `requestedItems` against the bookmark allowance (default `true`).
+   *
+   * A replayed apply turns this off: it writes the decisions a preview already
+   * paid for and makes no model call, so refusing it over a bookmark allowance
+   * it does not spend would be a lie. The run count still applies — the run and
+   * its folder writes are real.
+   */
+  chargeItems?: boolean;
 }): BudgetDecision {
   const jobLimit = args.jobLimit ?? dailyJobLimit();
   const itemLimit = args.itemLimit ?? dailyBookmarkLimit();
   const usage = args.usage;
   const requestedItems = Math.max(0, Math.trunc(args.requestedItems));
+  const chargeItems = args.chargeItems ?? true;
 
   const jobsFull = usage.jobs >= jobLimit;
-  const itemsFull = usage.items + requestedItems > itemLimit;
+  const itemsFull = chargeItems && usage.items + requestedItems > itemLimit;
 
   return {
     allowed: !jobsFull && !itemsFull,

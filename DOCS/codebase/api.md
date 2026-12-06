@@ -575,15 +575,21 @@ never holds a half-applied batch.
 
 ### `POST /api/ai/jobs/:id/apply`
 
-Replays a dry run's **stored** scope and **stored plan** as a real run, so Apply
-creates the folders the preview listed instead of planning again (`planStep`
-returns the approved plan with no model call; `loadJobStep` re-validates it with
-`coercePlan` first). Auto-tag previews carry no plan — each batch proposes and
-assigns its own tags — so their apply re-runs the batches over the same ids.
+Replays a dry run's **stored** scope, **stored plan** and — for auto-sort — the
+**per-bookmark choices it made**, so Apply creates the folders the preview listed
+and files each bookmark where the preview showed it. `loadJobStep` re-validates
+the plan with `coercePlan` and the choices with `readAssignments`;
+`planStep` returns the approved plan and `routeStep` replays the choices, so the
+apply makes **no model calls** (`timing.calls = 0`) and its folders, counts and
+samples match the preview. Choices are stored by folder slug, because a planned
+folder has no id until the apply creates it. Auto-tag previews carry neither a
+plan nor choices — each batch proposes and assigns its own tags — so their apply
+re-runs the batches over the same ids.
 
 `409` when the job was not a preview, has no bookmarks, or was undone. Otherwise
 `202 { job, appliedPreviewId, totalItems }` with the usual `409`/`429`/`503`
-spend-guard errors.
+spend-guard errors — except that a replay makes no model call, so its `429` can
+only be the daily *run* limit; the bookmark allowance is not charged.
 
 ### `POST /api/ai/jobs/:id/undo`
 

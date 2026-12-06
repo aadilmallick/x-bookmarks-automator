@@ -68,6 +68,25 @@ export interface JobPreview {
   samples: Array<{ bookmarkId: string; folder: string | null; tags: string[] }>;
 }
 
+/**
+ * One bookmark's routing decision, exactly as a preview made it.
+ *
+ * Stored by a preview and replayed by its apply so the run files each bookmark
+ * where the preview said, with no second opinion and no model call.
+ *
+ * The folder is a **slug**, not an id: a folder that did not exist yet only gets
+ * a real id when the apply creates it, and the preview's plan refers to it as
+ * `preview:<slug>`. `level` is the curriculum rung 0–3 and `confidence` the
+ * decision's own confidence, so the replayed write is the previewed write.
+ */
+export interface PreviewAssignment {
+  bookmarkId: string;
+  /** Folder slug, or null for the inbox. */
+  folder: string | null;
+  level: number;
+  confidence: number;
+}
+
 /** Previous state of one bookmark, captured before a run changed it. */
 export interface UndoBookmark {
   id: string;
@@ -119,6 +138,13 @@ export interface JobResult {
    * the folders the user approved instead of planning again.
    */
   plan?: OrganizePlan | null;
+  /**
+   * Per-bookmark decisions the preview made, replayed by its apply.
+   *
+   * Only a complete auto-sort preview stores them (one per queued bookmark);
+   * auto-tag has no routing step, so its previews carry none.
+   */
+  assignments?: PreviewAssignment[] | null;
   undo?: JobUndo;
   preview?: JobPreview;
   telemetry?: unknown;
