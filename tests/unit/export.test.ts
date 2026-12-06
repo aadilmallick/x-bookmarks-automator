@@ -18,6 +18,8 @@ function bookmark(overrides: Partial<Bookmark> = {}): Bookmark {
     bookmarked_order: 0,
     folder_id: "f1",
     eisenhower_quadrant: "archive",
+    ai_level: null,
+    ai_order: null,
     ai_summary: "Retrieval augmented generation explained.",
     ai_confidence: null,
     is_read: false,

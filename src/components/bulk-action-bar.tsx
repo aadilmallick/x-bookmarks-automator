@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, FileText, FolderInput, Sparkles, Tag, X } from "lucide-react";
+import { Archive, FileText, FolderInput, ListTree, Tag, Tags, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
@@ -13,9 +13,9 @@ export function BulkActionBar({
   count,
   folders,
   tags,
-  busy,
   onClear,
-  onCategorize,
+  onOrganize,
+  onAutoTag,
   onMove,
   onAddTag,
   onRemoveTag,
@@ -26,9 +26,11 @@ export function BulkActionBar({
   count: number;
   folders: Folder[];
   tags: TagModel[];
-  busy: boolean;
   onClear: () => void;
-  onCategorize: () => void;
+  /** Durable background job: folders + curriculum order. */
+  onOrganize: () => void;
+  /** Durable background job: tag vocabulary + per-bookmark tags. */
+  onAutoTag: () => void;
   onMove: (folderId: string | null) => void;
   onAddTag: (tagId: string) => void;
   onRemoveTag: (tagId: string) => void;
@@ -53,9 +55,14 @@ export function BulkActionBar({
         {count} selected
       </span>
 
-      <Button size="sm" variant="primary" loading={busy} onClick={onCategorize}>
-        <Sparkles className="h-3.5 w-3.5" aria-hidden />
-        AI organize
+      <Button size="sm" variant="primary" onClick={onOrganize} title="Runs in the background">
+        <ListTree className="h-3.5 w-3.5" aria-hidden />
+        Organize
+      </Button>
+
+      <Button size="sm" variant="secondary" onClick={onAutoTag} title="Runs in the background">
+        <Tags className="h-3.5 w-3.5" aria-hidden />
+        Auto-tag
       </Button>
 
       <div className="relative">

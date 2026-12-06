@@ -525,40 +525,75 @@ The bucket name is fixed in code; the query cannot select another bucket.
 
 ## 9. AI
 
-Both routes are Pro-only (`402` otherwise) and both have bounded inputs.
+Every AI route is gated in the same order: **same origin → signed in (`401`) →
+AI opt-out (`403`) → Pro (`402`) → validation (`422`) → spend guard (`409` /
+`429`)**. The opt-out (`profiles.ai_enabled`) is checked here, not only in the
+UI, so a crafted request cannot reach the model.
 
-### `POST /api/ai/categorize`
+### `POST /api/ai/jobs`
 
-`categorizeRequestSchema`: `{ bookmarkIds: string[] }` — 1..120 uuids.
-`maxDuration = 120`.
+Starts a durable auto-sort or auto-tag run. `maxDuration = 60`; the work happens
+in a Vercel Workflow, so the response returns as soon as the row exists.
 
-Response:
+`aiJobRequestSchema`:
 
 ```ts
 {
-  result: {
-    processed: number;
-    foldersCreated: number;
-    tagsApplied: number;
-    skipped: number;
-    failedChunks: number;
-  };
+  kind: "auto-sort" | "auto-tag";
+  bookmarkIds?: string[];              // 1..400 uuids, re-resolved by ownership
+  folderId?: string | null;
+  view?: "all" | "inbox" | "unread" | "links" | "archived" | "matrix";
+  instruction?: string | null;         // <= 500 chars
+  dryRun?: boolean;                    // default false: preview only
 }
 ```
 
-That is `CategorizeResult` from `src/lib/ai/categorize.ts` verbatim. `skipped`
-counts ids that were not owned plus updates that failed; `failedChunks` counts
-model calls that produced no usable output (including
-`NoOutputGeneratedError`).
+`202 { job: AiJob, totalItems: number }`.
 
-The UI renders "Filed N · X new folders · Y tag links · Z batches failed" and
-uses `failedChunks > 0` to pick the error tone.
+Errors: `400`/`422` validation, `401`, `402` not Pro, `403` AI turned off,
+`404` empty scope, **`409`** another run is queued or running (`details.jobId`
+names it), **`429`** daily job or bookmark budget spent, `503` runner
+unavailable.
 
-Side effects: creates folders/tags, replaces `bookmark_tags` for each processed
-bookmark (so re-runs are idempotent), sets `folder_id`, `ai_summary`, and
-`eisenhower_quadrant`.
+### `GET /api/ai/jobs`
 
-Errors: `401`, `402`, `403`, `422`, `502`.
+`{ jobs: AiJob[] }` — the caller's queued/running runs, newest first, at most 5.
+Used to reattach the card after a reload or when the chat tool starts a run.
+
+### `GET /api/ai/jobs/:id?wait=0`
+
+Long poll on one row. Holds for up to 12 s, re-reading every 600 ms, and answers
+as soon as `updated_at` changes. `wait=0` returns immediately (cancel settle
+loop, tests). `{ job: AiJob, done: boolean }`; `404` if not owned.
+
+### `POST /api/ai/jobs/:id/cancel`
+
+Writes the terminal `canceled` status immediately and logs it; the workflow stops
+at its next step boundary and finalises the real counts. `{ ok: true }`, `404` if
+not owned. Coöperative by design — an in-flight batch finishes, so the vault
+never holds a half-applied batch.
+
+### `POST /api/ai/jobs/:id/apply`
+
+Replays a dry run's **stored** scope and **stored plan** as a real run, so Apply
+creates the folders the preview listed instead of planning again (`planStep`
+returns the approved plan with no model call; `loadJobStep` re-validates it with
+`coercePlan` first). Auto-tag previews carry no plan — each batch proposes and
+assigns its own tags — so their apply re-runs the batches over the same ids.
+
+`409` when the job was not a preview, has no bookmarks, or was undone. Otherwise
+`202 { job, appliedPreviewId, totalItems }` with the usual `409`/`429`/`503`
+spend-guard errors.
+
+### `POST /api/ai/jobs/:id/undo`
+
+Restores what a finished run changed: bookmark `folder_id` / `ai_level` /
+`ai_order` / `ai_confidence`, removes the tag links it added, and deletes only the
+folders and tags it created that are still empty/unused.
+
+`200 { result: { bookmarks, tagLinks, tagsDeleted, foldersDeleted, undoneAt } }`.
+Errors: `401`, `404`, **`409`** (still running, already undone, nothing to undo),
+`500`.
 
 ### `POST /api/ai/brief`
 
@@ -585,7 +620,8 @@ Two modes:
 The stream is consumed by `streamText()` in
 `src/components/lib/client-api.ts` via `response.body.getReader()`.
 
-Errors: `401`, `402`, `404` (no owned source / empty selection), `422`, `502`.
+Errors: `401`, `402`, `403` (AI turned off), `404` (no owned source / empty
+selection), `422`, `502`.
 
 ---
 

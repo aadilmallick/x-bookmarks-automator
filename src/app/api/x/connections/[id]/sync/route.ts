@@ -2,6 +2,7 @@ import { getAuthContext } from "@/lib/auth";
 import { forbiddenCrossOrigin, isSameOriginRequest, jsonError, jsonOk, parseBody } from "@/lib/api";
 import { getAdminSupabase } from "@/lib/supabase/admin";
 import { syncConnection, SyncError } from "@/lib/sync";
+import { startAutoOrganizeAfterSync } from "@/lib/ai/auto-organize";
 import { syncRequestSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -36,7 +37,15 @@ export async function POST(
       connectionId: id,
       full: parsed.data.full,
     });
-    return jsonOk({ result });
+    // Opt-in follow-up: organize the Inbox while the user is still looking at
+    // the result. Never fails the sync — see `startAutoOrganizeAfterSync`.
+    const autoOrganizeJobId = await startAutoOrganizeAfterSync({
+      supabase: auth.supabase,
+      userId: auth.user.id,
+      inserted: result.inserted,
+    });
+
+    return jsonOk({ result, autoOrganizeJobId });
   } catch (error) {
     if (error instanceof SyncError) {
       const status =

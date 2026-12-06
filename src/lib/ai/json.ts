@@ -3,7 +3,8 @@
  *
  * Free Gateway models vary in how much they wrap JSON in prose or fences, and
  * some do not support structured-output modes at all. This is the tolerant
- * reader used by the plain-text fallback path in `categorize.ts`.
+ * reader used by the planner and the tagger: both ask for bare JSON and both
+ * occasionally get a fenced block or a sentence of prose around it.
  * Validation still happens afterwards with Zod — this only extracts.
  */
 export function extractJsonObject(text: string): unknown | null {

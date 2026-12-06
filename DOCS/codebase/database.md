@@ -54,6 +54,8 @@ stripe_events — standalone idempotency ledger, no FK to profiles.
 | `subscription_status` | `text` check `free \| active \| past_due \| canceled` | Written **only** by the webhook. |
 | `subscription_tier` | `text` check `free \| pro` | Derived from status; `pro` gates AI and media archival. |
 | `current_period_end` | `timestamptz` | Shown on the billing page. |
+| `ai_enabled` | `boolean not null default true` | Master switch for chat, jobs and briefs, enforced by every AI route and the chat tool. Owner-writable; not a billing column, so the trigger leaves it alone. |
+| `auto_organize_after_sync` | `boolean not null default false` | Opt-in auto-sort of the Inbox after a sync inserts bookmarks. Spends credits without a click, hence the default. |
 | `created_at`, `updated_at` | `timestamptz` | `updated_at` maintained by trigger. |
 
 Created automatically by `handle_new_user()` (below), so no application code runs

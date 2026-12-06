@@ -59,9 +59,13 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     /*
-     * Run on everything except static assets, image optimisation and favicon.
+     * Run on everything except static assets, image optimisation, favicon and
+     * the Workflow SDK's internal run/step endpoints. Those requests carry a
+     * body the SDK reads; touching them here detaches the ArrayBuffer and
+     * breaks local-world queueing.
+     *
      * API routes are included so cookies are refreshed for fetch() calls too.
      */
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|\\.well-known/workflow/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };

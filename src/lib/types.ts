@@ -6,6 +6,9 @@
  * Supabase clients.
  */
 
+/** JSON value accepted by Postgres `jsonb` columns and Supabase clients. */
+export type Json = string | number | boolean | null | { [key: string]: Json } | Json[];
+
 export type SubscriptionStatus = "free" | "active" | "past_due" | "canceled";
 export type SubscriptionTier = "free" | "pro";
 export type AuthMode = "platform" | "byo";
@@ -20,6 +23,10 @@ export interface Profile {
   subscription_tier: SubscriptionTier;
   current_period_end: string | null;
   created_at: string;
+  /** Master switch for chat, jobs and briefs. Missing means enabled. */
+  ai_enabled?: boolean;
+  /** Opt-in: auto-sort the Inbox after a sync inserts bookmarks. */
+  auto_organize_after_sync?: boolean;
 }
 
 export interface XConnection {
@@ -96,6 +103,10 @@ export interface Bookmark {
   eisenhower_quadrant: EisenhowerQuadrant | null;
   ai_summary: string | null;
   ai_confidence: number | null;
+  /** Curriculum rung written by AI auto-sort (0 starter … 3 advanced). */
+  ai_level: number | null;
+  /** Materialised curriculum sort key inside a folder. */
+  ai_order: number | null;
   is_read: boolean;
   is_archived: boolean;
   created_at: string;

@@ -18,6 +18,10 @@ next-env.d.ts
 # Vercel
 .vercel/
 
+# Vercel Workflow — generated route handlers and local run state
+src/app/.well-known/workflow/
+.workflow-data/
+
 # Supabase local
 supabase/.branches
 supabase/.temp
@@ -34,3 +38,6 @@ blob-report/
 npm-debug.log*
 .DS_Store
 .openenv.key
+.vercel
+.env*
+/.swc

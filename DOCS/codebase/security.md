@@ -23,10 +23,10 @@ design assumes that user input, tweet content, and model output are all hostile.
 | T11 | `getSession()` trust confusion | Acting on an unverified identity | `getUser()` in handlers; `getClaims()` only for redirects | `src/lib/auth.ts`, `proxy.ts` |
 | T12 | Model-supplied foreign key | Write into another user's folder | Folder id must be in the loaded set of owned folders | `categorize.ts` |
 | T13 | Oversized media / SSRF-ish fetch | Storage abuse, slow requests | 8 MB cap, `AbortSignal.timeout(10_000)`, 4 items/tweet, URL comes from the X API payload only | `src/lib/media.ts` |
-| T14 | Runaway AI cost | Bill shock | Pro-only, 12-bookmark chunks, 700-char truncation, 120-bookmark brief cap | `plan.ts`, `prompt.ts`, `brief.ts` |
+| T14 | Runaway AI cost | Bill shock | Pro-only batch jobs (300-bookmark cap), 12-bookmark chunks, 700-char truncation, 120-bookmark brief cap, and a durable per-user chat quota (40 turns/hour, atomic, revoked from users) | `plan.ts`, `prompt.ts`, `brief.ts`, `src/lib/ai/chat/rate-limit.ts` |
 
-Out of scope today (documented in §8): rate limiting, CSP, per-request audit
-logging.
+Out of scope today (documented in §8): CSP, per-request audit logging, and rate
+limiting outside chat (`/api/ai/categorize`, `/api/x/connections/:id/sync`).
 
 ---
 
@@ -184,17 +184,34 @@ defence is layered, because no single layer is sufficient:
 2. **Payload shaping.** Each bookmark is sent as a small JSON object with only
    `id`, `author`, `text` (700 chars max), and up to 5 `links`. There is no place
    to smuggle a tool definition.
-3. **Closed output schema.** `categorizationSchema` requires every field, uses
-   `nullable()` instead of `optional()`, and closes the quadrant enum. Malformed
-   output fails validation instead of flowing through.
+3. **Closed output schema.** The planner's plan and the tagger's batch are
+   validated by Zod before any write; ids are matched against the exact batch
+   that was sent, tag names are re-slugified, and each bookmark is capped at
+   three tags. Malformed output fails validation instead of flowing through.
 4. **Ownership re-validation.** Even a schema-valid response is untrusted:
-   - `bookmarkId` must be in the chunk that was just sent.
-   - `existingFolderId` must be in the caller's folder set.
-   - Tags are re-slugified and limited to 4.
-   - The folder/job writes go through the user-scoped client, so RLS is a final
-     backstop.
+   - `bookmarkId` must be in the batch that was just sent.
+   - A folder id must be in the caller's folder set; routing resolves names
+     against the resolved plan, never against model-supplied ids.
+   - Every write is filtered by `user_id`, and the browser-facing paths run on
+     the caller's RLS-scoped client, so RLS is a final backstop.
+5. **Tool results are untrusted too.** A chat tool result is context, not a
+   trusted document. `src/lib/ai/chat/guard.ts` fences bookmark text in the same
+   delimiters and redacts it before it goes back to the model, and
+   `CHAT_SYSTEM_PROMPT` says so explicitly.
+6. **Blast-radius cap.** `file_bookmarks` and `tag_bookmarks` refuse more than
+   `MAX_DIRECT_MUTATIONS` (25) ids per call and point at the durable job, which
+   is Pro-gated, budgeted, one-at-a-time and undoable. The `start_organization`
+   tool also re-checks the Pro plan and the AI opt-out, because the tool is a
+   second entrance to the same spend.
+7. **Redaction before egress.** `src/lib/ai/redact.ts` strips emails, phone
+   numbers, pasted credentials and secret query parameters from every prompt
+   payload (`bookmarkDigest`, briefs, chat tool results). None of it is needed to
+   choose a folder or a tag.
+8. **Opt-out, enforced server-side.** `profiles.ai_enabled = false` makes every AI
+   route answer `403` and the chat tool refuse, so turning AI off is a real
+   control rather than a hidden button.
 
-The same rules apply to briefs (`BRIEF_INSTRUCTIONS`), which additionally
+The same framing applies to briefs (`BRIEF_INSTRUCTIONS`), which additionally
 instruct the model not to invent facts or quotes.
 
 ---
@@ -236,7 +253,7 @@ Recorded so a reviewer does not have to rediscover them:
 
 | Gap | Consequence | Suggested fix |
 | --- | --- | --- |
-| No rate limiting | A logged-in user can hammer `/api/x/connections/:id/sync` and `/api/ai/categorize`, burning X reads and AI tokens | Per-user token bucket keyed on `user.id` (Upstash/Postgres advisory lock) |
+| No rate limiting outside chat | `/api/ai/chat` now meters every turn per user (`consume_ai_chat_slot`), but a logged-in user can still hammer `/api/x/connections/:id/sync` and `/api/ai/categorize`, burning X reads and AI tokens | Reuse the same table/function pattern with a second bucket name for those routes |
 | No Content-Security-Policy | XSS payload with an inline script would run | Add `script-src 'self' 'nonce-…'` via `headers()` or the proxy |
 | No audit log | Cannot answer "who disconnected this account when" | Append-only `audit_events(user_id, action, target, at)` with zero client policies |
 | Sync has no distributed lock | Two tabs can start two syncs on the same connection; dedupe prevents duplicate rows, but X reads are paid twice | `sync_status = 'syncing'` check with a staleness timeout, or a Postgres advisory lock |

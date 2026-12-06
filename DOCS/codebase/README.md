@@ -182,7 +182,7 @@ See [billing.md](./billing.md).
 | [security.md](./security.md) | You are adding an endpoint, or reviewing one |
 | [api.md](./api.md) | You are calling or changing an API route |
 | [x-integration.md](./x-integration.md) | OAuth, token refresh, sync, media, or X rate limits |
-| [ai.md](./ai.md) | Prompts, schemas, chunking, model choice, AI cost |
+| [ai.md](./ai.md) | Prompts, schemas, chunking, model choice, AI cost, agent chat, durable auto-organize jobs |
 | [billing.md](./billing.md) | Stripe objects, webhooks, plan state, go-live |
 | [testing.md](./testing.md) | Running or writing tests, manual verification |
 | [operations.md](./operations.md) | Env vars, setup, deploy, rotation, incident triage |

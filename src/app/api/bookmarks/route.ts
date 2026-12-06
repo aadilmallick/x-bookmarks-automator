@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     return jsonError("Invalid query parameters.", 422, parsed.error.issues);
   }
 
-  const { q, connectionId, folderId, tagId, view, limit, offset } = parsed.data;
+  const { q, connectionId, folderId, tagId, view, sort, limit, offset } = parsed.data;
 
   // Tag filtering needs the bookmark ids first: PostgREST cannot filter a
   // parent by a nested many-to-many condition.
@@ -60,7 +60,17 @@ export async function GET(request: Request) {
   if (tagFilteredIds) query = query.in("id", tagFilteredIds);
   if (q) query = query.textSearch("fts", q, { type: "websearch", config: "english" });
 
-  query = query.order("created_at", { ascending: false }).range(offset, offset + limit - 1);
+  // Curriculum order is what AI auto-sort produced: basics first, then depth.
+  // It only applies inside a folder; every other view stays reverse-chronological.
+  if (sort === "curriculum" && folderId) {
+    query = query
+      .order("ai_order", { ascending: true, nullsFirst: false })
+      .order("created_at", { ascending: false });
+  } else {
+    query = query.order("created_at", { ascending: false });
+  }
+
+  query = query.range(offset, offset + limit - 1);
 
   const { data, error, count } = await query;
 

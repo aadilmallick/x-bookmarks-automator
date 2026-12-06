@@ -109,6 +109,47 @@ export const syncRequestSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------
+// AI
+// ---------------------------------------------------------------------------
+
+/**
+ * Body accepted by POST /api/ai/jobs.
+ *
+ * A scope is either an explicit selection, a folder, or a smart view. The route
+ * resolves it against the caller's rows; the ids here are only a starting point.
+ */
+export const aiJobRequestSchema = z.object({
+  kind: z.enum(["auto-sort", "auto-tag"]),
+  bookmarkIds: z.array(uuidSchema).min(1).max(400).optional(),
+  folderId: uuidSchema.nullable().optional(),
+  view: z.enum(["all", "inbox", "unread", "links", "archived", "matrix"]).optional(),
+  instruction: z.string().trim().max(500).nullish(),
+  /** Compute the plan and preview it; write nothing. */
+  dryRun: z.boolean().optional().default(false),
+});
+
+/** Body accepted by PATCH /api/profile (AI preferences only). */
+export const profilePreferencesSchema = z
+  .object({
+    aiEnabled: z.boolean().optional(),
+    autoOrganizeAfterSync: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, "Provide at least one preference to update");
+
+/**
+ * Body accepted by POST /api/ai/chat.
+ *
+ * `messages` is the AG-UI UI-message array produced by `useChat`. We validate
+ * the envelope here (shape, size) and leave per-part validation to the chat
+ * engine, which already rejects unknown part types.
+ */
+export const aiChatRequestSchema = z.object({
+  threadId: z.string().trim().min(1).max(120),
+  messages: z.array(z.record(z.string(), z.unknown())).min(1).max(100),
+  forwardedProps: z.record(z.string(), z.unknown()).optional(),
+});
+
+// ---------------------------------------------------------------------------
 // Query helpers
 // ---------------------------------------------------------------------------
 
@@ -122,6 +163,8 @@ export const bookmarkQuerySchema = z.object({
   folderId: uuidSchema.optional(),
   tagId: uuidSchema.optional(),
   view: bookmarkViewSchema.default("all"),
+  /** `curriculum` orders a folder by the AI's learning path instead of recency. */
+  sort: z.enum(["recent", "curriculum"]).optional().default("recent"),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(100_000).default(0),
 });

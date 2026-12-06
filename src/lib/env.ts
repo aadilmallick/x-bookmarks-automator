@@ -71,6 +71,29 @@ export function aiModelId(): string {
   return optionalEnv("AI_GATEWAY_MODEL") ?? DEFAULT_AI_MODEL;
 }
 
+/**
+ * Decision-model id used for per-bookmark routing.
+ *
+ * Jev is a decision model, not a chat model: it answers typed questions with
+ * probabilities for ~170ms and a few hundred tokens per bookmark, which is what
+ * makes hundreds of per-item routing decisions affordable.
+ */
+export const DEFAULT_DECISION_MODEL = "typesafe-ai/jev";
+
+export function decisionModelId(): string {
+  return optionalEnv("AI_DECISION_MODEL") ?? DEFAULT_DECISION_MODEL;
+}
+
+/**
+ * Agent chat feature flag.
+ *
+ * Read only on the server and passed down as a prop, so the chat bundle is not
+ * shipped (and the chat API 404s) when the flag is off.
+ */
+export function isAgentChatEnabled(): boolean {
+  return optionalEnv("FEATURES_AGENT_CHAT") === "true";
+}
+
 export function stripeSecretKey(): string {
   return requireEnv("STRIPE_SECRET_KEY");
 }

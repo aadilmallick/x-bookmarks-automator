@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Bot,
   ChevronDown,
   CreditCard,
   FileText,
@@ -11,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Trash2,
   X,
@@ -27,6 +29,9 @@ import { CommandPalette } from "@/components/command-palette";
 import { ConnectXDialog } from "@/components/connect-x-dialog";
 import { DetailPanel } from "@/components/detail-panel";
 import { BriefPanel } from "@/components/brief-panel";
+import { ChatPanel } from "@/components/ai/chat-panel";
+import { JobCard } from "@/components/ai/job-card";
+import { useAiJob } from "@/components/ai/use-ai-job";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +42,7 @@ import { useToast } from "@/components/ui/toast";
 import { apiFetch, errorMessage, streamText } from "@/components/lib/client-api";
 import { VIEW_LABELS, type ViewKey } from "@/components/lib/views";
 import { EISENHOWER_LABELS } from "@/lib/types";
+import type { JobKind } from "@/lib/ai/jobs/types";
 import type {
   BookmarkWithRelations,
   Brief,
@@ -64,6 +70,8 @@ export interface WorkspaceProps {
   platformConfigured: boolean;
   connectedHandle: string | null;
   oauthError: string | null;
+  /** FEATURES_AGENT_CHAT: when false the chat panel is neither rendered nor reachable. */
+  agentChatEnabled: boolean;
 }
 
 interface BookmarkPatch {
@@ -121,6 +129,7 @@ export function Workspace({
   platformConfigured,
   connectedHandle,
   oauthError,
+  agentChatEnabled,
 }: WorkspaceProps) {
   const toast = useToast();
 
@@ -138,6 +147,7 @@ export function Workspace({
   const [bookmarks, setBookmarks] = useState<BookmarkWithRelations[]>(
     initialBookmarks.map(normalizeBookmark),
   );
+  const [curriculumSort, setCurriculumSort] = useState(true);
   const [total, setTotal] = useState(initialTotal);
   const [loading, setLoading] = useState(false);
   const [focused, setFocused] = useState(0);
@@ -151,6 +161,8 @@ export function Workspace({
   const [railOpen, setRailOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState<XConnection | null>(null);
 
+  const [chatOpen, setChatOpen] = useState(false);
+  const threadId = useMemo(() => `vault-${crypto.randomUUID()}`, []);
   const [brief, setBrief] = useState<BriefState>(EMPTY_BRIEF);
   const [briefs, setBriefs] = useState<Brief[]>([]);
   const [banner, setBanner] = useState<string | null>(
@@ -177,6 +189,8 @@ export function Workspace({
       if (folderId) params.set("folderId", folderId);
       if (tagId) params.set("tagId", tagId);
       params.set("view", view === "briefs" ? "all" : view);
+      // AI auto-sort writes a curriculum key; folders can be read in that order.
+      params.set("sort", folderId && curriculumSort ? "curriculum" : "recent");
       params.set("limit", "100");
 
       setLoading(true);
@@ -195,7 +209,7 @@ export function Workspace({
         setLoading(false);
       }
     },
-    [debouncedQuery, connectionId, folderId, tagId, view, toast],
+    [debouncedQuery, connectionId, curriculumSort, folderId, tagId, view, toast],
   );
 
   useEffect(() => {
@@ -233,6 +247,43 @@ export function Workspace({
       /* non-critical refresh */
     }
   }, []);
+
+  /** Background jobs can create folders and tags, so refresh the rail after one. */
+  const reloadTaxonomy = useCallback(async () => {
+    try {
+      const [folderData, tagData] = await Promise.all([
+        apiFetch<{ folders: Folder[] }>("/api/folders"),
+        apiFetch<{ tags: Tag[] }>("/api/tags"),
+      ]);
+      setFolders(folderData.folders);
+      setTags(tagData.tags);
+    } catch {
+      /* non-critical refresh */
+    }
+  }, []);
+
+  const aiJob = useAiJob({
+    onFinished: () => {
+      void reloadTaxonomy();
+      void loadBookmarks();
+    },
+  });
+  // A stable handle for callbacks that may adopt a job started elsewhere.
+  const aiJobRefresh = aiJob.refresh;
+
+  const startAutoJob = useCallback(
+    (kind: JobKind, scope: "inbox" | "selection") => {
+      if (scope === "selection" && selected.length > 0) {
+        void aiJob.start({ kind, bookmarkIds: selected });
+      } else if (folderId) {
+        void aiJob.start({ kind, folderId });
+      } else {
+        void aiJob.start({ kind, view: "inbox" });
+      }
+      setChatOpen(false);
+    },
+    [aiJob, folderId, selected],
+  );
 
   // ---------------------------------------------------------------------
   // Navigation helpers
@@ -386,8 +437,9 @@ export function Workspace({
     async (id: string) => {
       setSyncingId(id);
       try {
-        const { result } = await apiFetch<{
+        const { result, autoOrganizeJobId } = await apiFetch<{
           result: { inserted: number; scanned: number; stoppedReason: string };
+          autoOrganizeJobId?: string | null;
         }>(`/api/x/connections/${id}/sync`, { method: "POST", body: { full: false } });
 
         const reason =
@@ -396,9 +448,16 @@ export function Workspace({
             : result.stoppedReason === "incremental_stop"
               ? " Already up to date."
               : "";
-        toast.push(`Synced ${result.inserted} new bookmark${result.inserted === 1 ? "" : "s"}.${reason}`, "success");
+        toast.push(
+          `Synced ${result.inserted} new bookmark${result.inserted === 1 ? "" : "s"}.${reason}${
+            autoOrganizeJobId ? " Organizing the Inbox…" : ""
+          }`,
+          "success",
+        );
         await reloadConnections();
         void loadBookmarks();
+        // The opt-in follow-up run started on the server; pick up its card.
+        if (autoOrganizeJobId) aiJobRefresh();
       } catch (error) {
         toast.push(errorMessage(error), "error");
         await reloadConnections();
@@ -406,7 +465,7 @@ export function Workspace({
         setSyncingId(null);
       }
     },
-    [loadBookmarks, reloadConnections, toast],
+    [aiJobRefresh, loadBookmarks, reloadConnections, toast],
   );
 
   const disconnect = useCallback(async () => {
@@ -517,43 +576,6 @@ export function Workspace({
     [loadBookmarks, selected, toast],
   );
 
-  const categorizeSelected = useCallback(async () => {
-    if (selected.length === 0) return;
-    setBusy(true);
-    try {
-      const { result } = await apiFetch<{
-        result: {
-          processed: number;
-          foldersCreated: number;
-          tagsApplied: number;
-          skipped: number;
-          failedChunks: number;
-        };
-      }>("/api/ai/categorize", { method: "POST", body: { bookmarkIds: selected } });
-
-      const parts = [`Filed ${result.processed}`];
-      if (result.foldersCreated > 0) parts.push(`${result.foldersCreated} new folders`);
-      if (result.tagsApplied > 0) parts.push(`${result.tagsApplied} tag links`);
-      if (result.failedChunks > 0) parts.push(`${result.failedChunks} batches failed`);
-      toast.push(parts.join(" · "), result.failedChunks > 0 ? "error" : "success");
-
-      setSelected([]);
-
-      // Triage may have created folders and tags; refresh the taxonomy too.
-      const [folderData, tagData] = await Promise.all([
-        apiFetch<{ folders: Folder[] }>("/api/folders"),
-        apiFetch<{ tags: Tag[] }>("/api/tags"),
-      ]);
-      setFolders(folderData.folders);
-      setTags(tagData.tags);
-      await loadBookmarks();
-    } catch (error) {
-      toast.push(errorMessage(error), "error");
-    } finally {
-      setBusy(false);
-    }
-  }, [selected, loadBookmarks, toast]);
-
   const startBrief = useCallback(
     async (options: { folderId?: string | null; ids?: string[] | null }) => {
       const ids = options.ids ?? null;
@@ -651,6 +673,12 @@ export function Workspace({
         return;
       }
 
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "j" && agentChatEnabled) {
+        event.preventDefault();
+        setChatOpen((open) => !open);
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       const typing =
         target !== null &&
@@ -685,7 +713,7 @@ export function Workspace({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bookmarks, focused, folders, paletteOpen, patchBookmark, toast]);
+  }, [agentChatEnabled, bookmarks, focused, folders, paletteOpen, patchBookmark, toast]);
 
   useEffect(() => {
     const id = bookmarks[focused]?.id;
@@ -796,6 +824,13 @@ export function Workspace({
       />
 
       <div className="mt-auto space-y-1 px-3 pt-4">
+        <Link
+          href="/settings"
+          className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-[var(--muted)] hover:bg-[var(--surface-alt)] hover:text-[var(--foreground)]"
+        >
+          <Settings className="h-3.5 w-3.5" aria-hidden />
+          AI settings
+        </Link>
         <Link
           href="/billing"
           className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-[var(--muted)] hover:bg-[var(--surface-alt)] hover:text-[var(--foreground)]"
@@ -913,6 +948,22 @@ export function Workspace({
                 clear tag
               </button>
             ) : null}
+            {folderId ? (
+              <button
+                type="button"
+                onClick={() => setCurriculumSort((value) => !value)}
+                aria-pressed={curriculumSort}
+                title="AI auto-sort orders folders as a learning path"
+                className={cn(
+                  "rounded-full border px-1.5 py-0.5 text-[10px]",
+                  curriculumSort
+                    ? "border-[var(--brand)] text-[var(--brand)]"
+                    : "text-[var(--muted)] hover:text-[var(--foreground)]",
+                )}
+              >
+                {curriculumSort ? "curriculum order" : "recent order"}
+              </button>
+            ) : null}
 
             <div className="ml-auto flex items-center gap-1">
               <Button
@@ -923,6 +974,18 @@ export function Workspace({
               >
                 <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden />
               </Button>
+              {agentChatEnabled ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setChatOpen((open) => !open)}
+                  aria-pressed={chatOpen}
+                  title="Chat with your vault (⌘J)"
+                >
+                  <Bot className="h-3.5 w-3.5" aria-hidden />
+                  Chat
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="secondary"
@@ -1167,9 +1230,9 @@ export function Workspace({
         count={selected.length}
         folders={folders}
         tags={tags}
-        busy={busy}
         onClear={() => setSelected([])}
-        onCategorize={() => void categorizeSelected()}
+        onOrganize={() => startAutoJob("auto-sort", "selection")}
+        onAutoTag={() => startAutoJob("auto-tag", "selection")}
         onMove={(id) => void bulk({ folderId: id }, id ? "Moved to folder." : "Moved to Inbox.")}
         onAddTag={(id) => void bulk({ addTagIds: [id] }, "Tag added.")}
         onRemoveTag={(id) => void bulk({ removeTagIds: [id] }, "Tag removed.")}
@@ -1183,6 +1246,34 @@ export function Workspace({
         onClose={() => setConnectOpen(false)}
         platformConfigured={platformConfigured}
       />
+
+      <JobCard
+        job={aiJob.job}
+        elapsedMs={aiJob.elapsedMs}
+        error={aiJob.error}
+        canceling={aiJob.canceling}
+        acting={aiJob.acting}
+        onCancel={() => void aiJob.cancel()}
+        onApply={() => void aiJob.apply()}
+        onUndo={() => void aiJob.undo()}
+        onDismiss={aiJob.dismiss}
+      />
+
+      {agentChatEnabled ? (
+        <ChatPanel
+          open={chatOpen}
+          onClose={() => setChatOpen(false)}
+          threadId={threadId}
+          onStartJob={startAutoJob}
+          hasSelection={selected.length > 0}
+          onVaultChanged={() => {
+            void reloadTaxonomy();
+            void loadBookmarks();
+            // A chat tool may have started a background job; adopt its card.
+            aiJob.refresh();
+          }}
+        />
+      ) : null}
 
       <CommandPalette
         open={paletteOpen}

@@ -15,6 +15,7 @@ callbacks down.
 | `/login` | `src/app/login/page.tsx` | Server Component (shell) | Sign-in. `?next=` is sanitised to a same-origin path (`/`-prefixed, not `//`) before it is passed to `LoginForm`. |
 | `/dashboard` | `src/app/(app)/dashboard/page.tsx` | Server Component, `dynamic = "force-dynamic"` | Loads all first-paint data through the RLS-scoped client, then renders `Workspace`. |
 | `/billing` | `src/app/(app)/billing/page.tsx` | Server Component, `dynamic = "force-dynamic"` | Loads the profile plus connection/bookmark counts server-side, then renders `BillingView` with checkout/portal buttons. |
+| `/settings` | `src/app/(app)/settings/page.tsx` | Server Component, `dynamic = "force-dynamic"` | The two AI preferences: the master opt-out and auto-organize after sync. Renders `AiSettings`, which writes through `PATCH /api/profile`. |
 | `/api/**` | `src/app/api/**` | Route Handlers | See [api.md](./api.md). |
 
 `src/app/layout.tsx` is shared: metadata, viewport theme colours, the
@@ -22,8 +23,7 @@ pre-hydration theme script, and the `ToastProvider`.
 
 Every request is wrapped by `proxy.ts`. It redirects anonymous visitors away from
 the `PROTECTED_PREFIXES` list (`/dashboard`, `/billing`, `/settings`) and bounces
-authenticated users off `/login`. Note that `/settings` is in the guard list but
-has no page yet — visiting it while signed in renders the 404 page.
+authenticated users off `/login`. All three are real pages.
 
 ---
 

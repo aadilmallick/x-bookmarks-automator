@@ -3,6 +3,7 @@ import { forbiddenCrossOrigin, isSameOriginRequest, jsonError, jsonOk, parseBody
 import { loadBriefSource, renderBriefMarkdown, streamBrief } from "@/lib/ai/brief";
 import { briefRequestSchema } from "@/lib/ai/schema";
 import { isActiveSubscription } from "@/lib/plan";
+import { AI_OPT_OUT_MESSAGE, isAiEnabled } from "@/lib/ai/access";
 import { saveBrief } from "@/lib/briefs";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
   if (!auth) return jsonError("Sign in to generate a brief.", 401);
 
   const profile = await getProfile(auth.supabase, auth.user.id);
+  if (!isAiEnabled(profile)) return jsonError(AI_OPT_OUT_MESSAGE, 403);
   if (!isActiveSubscription(profile)) {
     return jsonError("Reading briefs are a Pro feature. Upgrade to use them.", 402);
   }

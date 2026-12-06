@@ -3,6 +3,7 @@ import { Workspace } from "@/components/workspace";
 import type { WorkspaceCounts } from "@/components/workspace";
 import type { ViewKey } from "@/components/lib/views";
 import { getAuthContext } from "@/lib/auth";
+import { isAgentChatEnabled } from "@/lib/env";
 import { isActiveSubscription } from "@/lib/plan";
 import type { BookmarkWithRelations, Folder, Profile, Tag, XConnection } from "@/lib/types";
 
@@ -117,6 +118,7 @@ export default async function DashboardPage({
       )}
       connectedHandle={connectedHandle}
       oauthError={params.error ?? null}
+      agentChatEnabled={isAgentChatEnabled()}
     />
   );
 }
