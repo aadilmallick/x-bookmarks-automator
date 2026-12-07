@@ -151,9 +151,17 @@ export default async function LandingPage() {
       </main>
 
       <footer className="border-t">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-6 py-5 text-[11px] text-[var(--muted)]">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-6 py-5 text-[11px] text-[var(--muted)]">
           <span>MarkVault — a private bookmark vault for X.</span>
-          <span>Tokens encrypted with AES-256-GCM. Read-only scopes.</span>
+          <nav aria-label="Legal" className="flex items-center gap-4">
+            <Link href="/terms" className="transition-colors hover:text-[var(--foreground)]">
+              Terms
+            </Link>
+            <Link href="/privacy" className="transition-colors hover:text-[var(--foreground)]">
+              Privacy
+            </Link>
+            <span>Tokens encrypted with AES-256-GCM.</span>
+          </nav>
         </div>
       </footer>
     </div>

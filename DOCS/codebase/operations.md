@@ -28,6 +28,7 @@ names). `openenv.json`, `.env.prod.enc` and `.openenv.key` are all gitignored.
 | `AI_GATEWAY_MODEL` | no (defaults) | server | `provider/model` id | Falls back to `stealth/tinsel-alpha` (supports structured output; `nvidia/nemotron-3.5-lightning-free` uses the JSON-text fallback) |
 | `STRIPE_SECRET_KEY` | yes | server | `sk_test_…` / `sk_live_…` | Checkout and portal 500 |
 | `STRIPE_WEBHOOK_SECRET` | yes | server | `whsec_…` | Every webhook returns 400 |
+| `CONTACT_EMAIL` | no (defaults to `DEFAULT_CONTACT_EMAIL` in `src/lib/env.ts`) | server | The address published on `/terms` and `/privacy`, and the `mailto:` X or Stripe reviewers click | Both pages are static, so the value is baked in at build: changing it needs a redeploy, not just an env edit |
 | `STRIPE_PRICE_ID` | yes | server | `price_…` for the $5/month recurring price | Checkout fails with an invalid price |
 
 Stack-wide rules:

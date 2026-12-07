@@ -43,6 +43,21 @@ export function appUrl(): string {
   return "http://localhost:3000";
 }
 
+/**
+ * Public contact address published on `/terms` and `/privacy`.
+ *
+ * Deliberately not `NEXT_PUBLIC_`: the legal pages are Server Components, so the
+ * value is read at render time (at build time for the static prerender) and
+ * never enters a client bundle. The fallback matters because a build without the
+ * variable would otherwise publish an empty `mailto:` link to the one address X
+ * and Stripe review for reachability; a public support address is not a secret.
+ */
+export const DEFAULT_CONTACT_EMAIL = "amallick@wm.edu";
+
+export function contactEmail(): string {
+  return (optionalEnv("CONTACT_EMAIL") ?? DEFAULT_CONTACT_EMAIL).trim();
+}
+
 export function supabaseUrl(): string {
   return requireEnv("NEXT_PUBLIC_SUPABASE_URL");
 }

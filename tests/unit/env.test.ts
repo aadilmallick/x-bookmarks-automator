@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appUrl, optionalEnv, requireEnv } from "@/lib/env";
+import { DEFAULT_CONTACT_EMAIL, appUrl, contactEmail, optionalEnv, requireEnv } from "@/lib/env";
 
 /**
  * `appUrl()` is the single source of the deployment origin: the X OAuth redirect,
@@ -34,6 +34,33 @@ describe("appUrl", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
     vi.stubEnv("NODE_ENV", "production");
     expect(() => appUrl()).toThrow(/NEXT_PUBLIC_APP_URL/);
+  });
+});
+
+/**
+ * The legal pages publish this address as the one way to reach the operator: X
+ * checks it during app review and it is where GDPR/CCPA requests land. An empty
+ * value would render a dead `mailto:` link, so it must never be blank.
+ */
+describe("contactEmail", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("uses CONTACT_EMAIL when it is set", () => {
+    vi.stubEnv("CONTACT_EMAIL", "legal@example.com");
+    expect(contactEmail()).toBe("legal@example.com");
+  });
+
+  it("trims surrounding whitespace", () => {
+    vi.stubEnv("CONTACT_EMAIL", "  legal@example.com  ");
+    expect(contactEmail()).toBe("legal@example.com");
+  });
+
+  it("falls back to the default address when the variable is absent or blank", () => {
+    vi.stubEnv("CONTACT_EMAIL", "   ");
+    expect(contactEmail()).toBe(DEFAULT_CONTACT_EMAIL);
+    expect(DEFAULT_CONTACT_EMAIL).toContain("@");
   });
 });
 
