@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 import {
   ArrowRight,
   BookmarkCheck,
@@ -7,9 +8,11 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
+import { StructuredData } from "@/components/structured-data";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { getAuthContext } from "@/lib/auth";
+import { softwareApplicationSchema, structuredDataGraph } from "@/lib/seo";
 
 /**
  * Landing page.
@@ -17,6 +20,11 @@ import { getAuthContext } from "@/lib/auth";
  * Deliberately short: one proposition, three concrete capabilities, one action.
  * Signed-in visitors get sent to the workspace instead of a second sign-up CTA.
  */
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+  openGraph: { url: "/" },
+};
 
 const FEATURES = [
   {
@@ -45,6 +53,7 @@ export default async function LandingPage() {
 
   return (
     <div className="min-h-dvh bg-[var(--background)]">
+      <StructuredData graph={structuredDataGraph(softwareApplicationSchema())} />
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
         <span className="flex items-baseline gap-1.5">
           <span className="text-[15px] font-semibold tracking-tight">MarkVault</span>
@@ -54,6 +63,12 @@ export default async function LandingPage() {
         </span>
         <nav className="flex items-center gap-2">
           <ThemeToggle />
+          <Link
+            href="/pricing"
+            className="hidden rounded-md px-3 py-1.5 text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--foreground)] sm:block"
+          >
+            Pricing
+          </Link>
           <Link
             href={signedIn ? "/dashboard" : "/login"}
             className="rounded-md px-3 py-1.5 text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--foreground)]"
@@ -154,6 +169,9 @@ export default async function LandingPage() {
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-6 py-5 text-[11px] text-[var(--muted)]">
           <span>MarkVault — a private bookmark vault for X.</span>
           <nav aria-label="Legal" className="flex items-center gap-4">
+            <Link href="/pricing" className="transition-colors hover:text-[var(--foreground)]">
+              Pricing
+            </Link>
             <Link href="/terms" className="transition-colors hover:text-[var(--foreground)]">
               Terms
             </Link>

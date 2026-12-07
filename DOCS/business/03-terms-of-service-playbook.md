@@ -248,9 +248,12 @@ Known gaps, in priority order:
 2. **No refund policy beyond "non-refundable except where law requires"** — an EU
    user has a 14-day withdrawal right that must be disclosed *before* purchase, not
    in the terms.
-3. **No self-serve account deletion** — the terms route users to email. That is
-   compliant, but it is the single most common support burden and the first thing a
-   privacy regulator asks about.
+3. **Deletion is a request, not a button** — Settings → Delete account prepares a
+   prefilled message carrying the account email and user id
+   (`src/lib/deletion.ts`), which is compliant and removes the unattributable-request
+   problem. The remaining gap is the erase itself: no route handler deletes a user,
+   so a human still runs the sequence in
+   [09](./09-operating-a-policy.md) §4.
 4. **No version history** of the terms, so a dispute cannot be tied to the version
    the user accepted.
 

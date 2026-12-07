@@ -41,3 +41,6 @@ npm-debug.log*
 .vercel
 .env*
 /.swc
+
+# OpenAEO audit output (see .agents/skills/openaeo/SOURCE.md)
+aeo/

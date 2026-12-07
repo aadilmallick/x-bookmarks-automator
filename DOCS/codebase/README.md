@@ -187,6 +187,7 @@ See [billing.md](./billing.md).
 | [testing.md](./testing.md) | Running or writing tests, manual verification |
 | [operations.md](./operations.md) | Env vars, setup, deploy, rotation, incident triage |
 | [frontend.md](./frontend.md) | Components, state ownership, tokens, shortcuts, a11y |
+| [seo.md](./seo.md) | Metadata, OG cards, structured data, robots/sitemap/llms.txt, pricing page, the OpenAEO skill |
 
 Upstream context lives in `DOCS/Research Report.md` (platform research) and
 `DOCS/one-shot-prompt.md` (the build spec). Where the implementation diverges,

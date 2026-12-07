@@ -15,9 +15,10 @@ callbacks down.
 | `/login` | `src/app/login/page.tsx` | Server Component (shell) | Sign-in. `?next=` is sanitised to a same-origin path (`/`-prefixed, not `//`) before it is passed to `LoginForm`. |
 | `/dashboard` | `src/app/(app)/dashboard/page.tsx` | Server Component, `dynamic = "force-dynamic"` | Loads all first-paint data through the RLS-scoped client, then renders `Workspace`. |
 | `/billing` | `src/app/(app)/billing/page.tsx` | Server Component, `dynamic = "force-dynamic"` | Loads the profile plus connection/bookmark counts server-side, then renders `BillingView` with checkout/portal buttons. |
-| `/settings` | `src/app/(app)/settings/page.tsx` | Server Component, `dynamic = "force-dynamic"` | The two AI preferences: the master opt-out and auto-organize after sync. Renders `AiSettings`, which writes through `PATCH /api/profile`. |
+| `/settings` | `src/app/(app)/settings/page.tsx` | Server Component, `dynamic = "force-dynamic"` | The two AI preferences (`AiSettings`, writing through `PATCH /api/profile`) and `AccountDeletion`, which builds a prefilled `mailto:` deletion request from `src/lib/deletion.ts`. The support address and origin are read server-side and passed as props, because `CONTACT_EMAIL` is not exposed to the browser. |
 | `/terms` | `src/app/terms/page.tsx` | Static (`○`) | Terms of Service. Public and unauthenticated — required by X's app review and Stripe. Renders `LegalPage` / `LegalSection`. |
 | `/privacy` | `src/app/privacy/page.tsx` | Static (`○`) | Privacy Policy. Same shell; states what is collected, which processors see it, retention, and how to request deletion. |
+| `/pricing` | `src/app/pricing/page.tsx` | Server Component (`ƒ`, reads the session for the CTA) | Free vs Pro, with the limits from terms §4. Exists so a buyer question has a citable page; owns its own OG card. See [seo.md](./seo.md). |
 | `/api/**` | `src/app/api/**` | Route Handlers | See [api.md](./api.md). |
 
 `src/app/layout.tsx` is shared: metadata, viewport theme colours, the

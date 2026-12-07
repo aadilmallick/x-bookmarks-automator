@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Globe, Loader2, Mail } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -144,16 +145,29 @@ export function LoginForm({ next }: { next: string }) {
         </Button>
       </div>
 
+      {/*
+        Assent notice. Placed directly under the sign-in buttons and above the
+        error slot so it is the last thing read before the commitment: a footer
+        link alone is browsewrap, which *Specht* and *Nguyen* hold unenforceable
+        (DOCS/business/02-contract-mechanics.md §2).
+      */}
+      <p className="text-[11px] leading-relaxed text-[var(--muted)]">
+        By signing in you agree to the{" "}
+        <Link href="/terms" className="text-[var(--foreground)] underline underline-offset-2">
+          Terms of Service
+        </Link>{" "}
+        and{" "}
+        <Link href="/privacy" className="text-[var(--foreground)] underline underline-offset-2">
+          Privacy Policy
+        </Link>
+        . MarkVault reads your X bookmarks and never posts on your behalf.
+      </p>
+
       {error ? (
         <p role="alert" className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]">
           {error}
         </p>
       ) : null}
-
-      <p className="text-[11px] leading-relaxed text-[var(--muted)]">
-        By continuing you agree to let MarkVault read your X bookmarks. It never posts on your
-        behalf.
-      </p>
     </div>
   );
 }

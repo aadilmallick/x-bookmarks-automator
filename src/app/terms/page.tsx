@@ -179,8 +179,11 @@ export default function TermsPage() {
       <LegalSection id="termination" title="10. Suspension and termination">
         <p>
           You can stop using MarkVault at any time. To delete your account and everything in it,
-          email{" "}
-          <a href={`mailto:${LEGAL_CONTACT_EMAIL}`}>{LEGAL_CONTACT_EMAIL}</a>.
+          open <strong>Settings → Delete account</strong>, which prepares a request identifying your
+          account, or email{" "}
+          <a href={`mailto:${LEGAL_CONTACT_EMAIL}`}>{LEGAL_CONTACT_EMAIL}</a> yourself. We confirm
+          receipt and complete the deletion within 30 days. Cancel an active Pro subscription first:
+          deleting an account does not refund it.
         </p>
         <p>
           We may suspend or terminate an account that violates these terms, that we are legally

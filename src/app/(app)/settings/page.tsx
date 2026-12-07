@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
+import { AccountDeletion } from "@/components/account-deletion";
 import { AiSettings } from "@/components/ai/ai-settings";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { getAuthContext, getProfile } from "@/lib/auth";
+import { appUrl, contactEmail } from "@/lib/env";
 import { isActiveSubscription } from "@/lib/plan";
 import type { Profile } from "@/lib/types";
 
@@ -52,6 +54,14 @@ export default async function SettingsPage() {
           aiEnabled={resolved.ai_enabled !== false}
           autoOrganizeAfterSync={resolved.auto_organize_after_sync === true}
           isPro={isActiveSubscription(resolved)}
+        />
+
+        <AccountDeletion
+          accountEmail={resolved.email || user.email || ""}
+          userId={user.id}
+          contactEmail={contactEmail()}
+          appUrl={appUrl()}
+          requestedAt={new Date().toISOString()}
         />
       </main>
     </div>

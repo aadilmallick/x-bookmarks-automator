@@ -194,10 +194,12 @@ export default function PrivacyPage() {
             account, or when they fall outside your plan limits.
           </li>
           <li>
-            <strong>Account deletion</strong>: email{" "}
-            <a href={`mailto:${LEGAL_CONTACT_EMAIL}`}>{LEGAL_CONTACT_EMAIL}</a> and we remove your
-            account, bookmarks, media, and tokens within 30 days. Backups roll off within another 30
-            days.
+            <strong>Account deletion</strong>: <strong>Settings → Delete account</strong> prepares a
+            request that identifies your account, which you send from your own mailbox; you can also
+            email{" "}
+            <a href={`mailto:${LEGAL_CONTACT_EMAIL}`}>{LEGAL_CONTACT_EMAIL}</a> directly. We remove
+            your account, bookmarks, media, and tokens within 30 days of the request. Backups roll
+            off within another 30 days.
           </li>
           <li>
             <strong>Billing records</strong>: kept by Stripe as long as tax and accounting law

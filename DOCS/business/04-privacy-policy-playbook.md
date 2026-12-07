@@ -210,12 +210,15 @@ Two truths to state plainly, because reviewers test them:
 
 The policy can only promise what the code can do in the stated window.
 
-MarkVault today: deletion of an account is by email to `CONTACT_EMAIL`, promised
-within 30 days. That is honest for a small operator, and it is the weakest link in the
-whole document because:
+MarkVault today: **Settings → Delete account** builds a prefilled `mailto:` request
+(`src/lib/deletion.ts`) naming the account email and the `auth.users.id`, so the
+request cannot arrive unattributable and the user sends it from the address on the
+account. The erase itself is still done by a human, promised within 30 days. That is
+honest for a small operator, and it remains the weakest link in the document because:
 
 - It depends on a human noticing and acting.
-- There is no self-serve erasure, so a GDPR/VCDPA request has no audit trail.
+- There is no self-serve erasure and no audit row, so a GDPR/VCDPA request has no
+  record until someone writes one.
 - Child rows (`bookmark_tags`, `briefs`, `ai_jobs`, storage objects) must all be
   handled; a missed foreign key leaves an orphan, and a missed storage prefix leaves
   a file.

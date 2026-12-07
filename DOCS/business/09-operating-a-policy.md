@@ -28,7 +28,7 @@ Keep a table like this in the repo and update it when either side changes.
 | "You can switch AI off; no content is sent afterwards" | `profiles.ai_enabled`, 403 on AI routes | A route that forgets the flag |
 | "Media is stored privately and served by signed URLs" | `src/lib/media.ts`, `GET /api/media/url` prefix check | Making the bucket public |
 | "Disconnecting deletes the stored token immediately" | `DELETE /api/x/connections/:id` | Deleting the row but not the secret |
-| "Deleted within 30 days" | Manual runbook (there is no self-serve path) | Promising 7 days without a mechanism |
+| "Deleted within 30 days" | Request built by `src/lib/deletion.ts` from Settings; erase is the manual runbook in §4 | Promising 7 days, or shipping self-serve erase without an audit row |
 | "AI job rows are kept 30 days" | `AI_JOB_RETENTION_DAYS` | Changing the env without changing the policy |
 | "We do not sell data" | Nothing in the code shares data for money | Adding an ad pixel or a data broker |
 | "No third-party analytics" | No analytics dependency in `package.json` | Adding one |
@@ -103,6 +103,12 @@ Two refusal cases that must be handled properly:
 ---
 
 ## 4. The deletion sequence (until it is self-serve)
+
+**Settings → Delete account** prepares the request: `src/lib/deletion.ts` builds a
+`mailto:` carrying the account email and `auth.users.id`, which the user sends from
+their own mailbox. The human half of this runbook starts when that mail arrives — find
+the account from the user id in the body, confirm to the sender, then run the
+sequence below.
 
 Order matters, because a foreign key or a storage prefix will otherwise survive the
 request.

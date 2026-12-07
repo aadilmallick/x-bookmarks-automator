@@ -52,13 +52,14 @@ Three factors decide close cases:
 3. **Continued-use language** — "by creating an account you agree" plus a visible
    link is far stronger than a footer link.
 
-> **Gap worth knowing about in MarkVault today.** The login screen
-> (`src/app/login/page.tsx`) and the landing page link the legal pages in the
-> footer, but no authentication surface says "by signing in you agree to the Terms
-> of Service and Privacy Policy". That is browsewrap-adjacent. The cheapest fix, if
-> you ever want the terms to bind, is one sentence plus the two links directly
-> under the sign-in buttons — a sign-in wrap. This is a product decision, not a
-> code requirement of X's review.
+> **How MarkVault handles this now.** The sign-in form
+> (`src/components/login-form.tsx`) carries the sentence "By signing in you agree to
+> the Terms of Service and Privacy Policy", with both documents linked, directly
+> under the sign-in buttons and above the error slot. That is the *Meyer* sign-in
+> wrap, and it is the cheapest enforceable shape: no checkbox, one extra line of
+> copy. Still outstanding for a real assent record: nothing stores *which version* of
+> the terms was accepted, or when — see §3 and
+> [09](./09-operating-a-policy.md) §2.
 
 ### Incorporation by reference
 
