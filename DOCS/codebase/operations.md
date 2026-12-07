@@ -8,11 +8,15 @@ happen.
 
 ## 1. Environment variables
 
-`.env.example` is the canonical list. `.env` is gitignored.
+`.env.example` is the canonical list. `.env` is gitignored. Production values
+live in `.env.prod`, which is **registered with OpenEnv as a sensitive file**: it
+is encrypted as `.env.prod.enc` with the plaintext removed, so read it only
+through the CLI (`openenv exec .env.prod -- <cmd>`; `openenv keys .env.prod` lists
+names). `openenv.json`, `.env.prod.enc` and `.openenv.key` are all gitignored.
 
 | Variable | Required | Server/browser | Purpose | Failure if missing |
 | --- | --- | --- | --- | --- |
-| `NEXT_PUBLIC_APP_URL` | yes (defaults to `http://localhost:3000`) | both | OAuth redirect base, Stripe return URLs, same-origin allow-list | OAuth redirect mismatch; cross-origin check falls back to `Host` |
+| `NEXT_PUBLIC_APP_URL` | yes in production (development falls back to `http://localhost:3000`) | both | OAuth redirect base, Stripe return URLs, same-origin allow-list | **Production throws** rather than falling back; a wrong value causes an OAuth redirect mismatch and sends Stripe users to localhost |
 | `NEXT_PUBLIC_SUPABASE_URL` | yes | both | Supabase project URL | `requireEnv` throws on first data access |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | yes | both | `sb_publishable_…`, safe in the browser | — |
 | `SUPABASE_SECRET_KEY` | yes | server | `sb_secret_…`; bypasses RLS for vault + webhooks | Vault reads fail; webhook cannot write |
@@ -97,22 +101,127 @@ secret is different and belongs in production.
 
 ## 3. Deploying to Vercel
 
-1. `vercel link` (or import the repo in the dashboard).
-2. Add every variable from §1 to **Production** and **Preview**. Preview should
-   point at a separate Supabase project or at least a separate Stripe test key.
-3. Deploy.
-4. Update `NEXT_PUBLIC_APP_URL` to the production origin and **redeploy** — it is
-   baked into the bundle.
-5. Add the production callback URI to the X app.
-6. Create the Stripe webhook endpoint:
-   - URL: `https://<domain>/api/stripe/webhook`
-   - Events: `checkout.session.completed`, `customer.subscription.created`,
-     `customer.subscription.updated`, `customer.subscription.deleted`,
-     `invoice.paid`, `invoice.payment_failed`
-   - Copy the signing secret into `STRIPE_WEBHOOK_SECRET` and redeploy.
-7. Run the migration against the production database.
-8. Smoke test: sign in → connect X → sync → triage → checkout (test card
-   `4242 4242 4242 4242`) → confirm `subscription_status = 'active'`.
+Project: `x-bookmarks-automator` (`prj_jo1JwzJvrUpl7weXglOwX7LNRVMG`,
+`aadilmallicks-projects`). Production origin: **https://x-bookmarks-automator.vercel.app**.
+
+### 3.1 Production checklist
+
+Order matters: each console step exists to accept a URL that the deploy will
+send. Do 1–3 before the first deploy, 4–6 after it.
+
+**Already done for this project (verify, don't redo):**
+
+- Vercel project linked locally (`.vercel/repo.json`), 13 variables pushed to
+  **Production** — 10 as Secrets, `NEXT_PUBLIC_*` as Config (Vercel refuses
+  `NEXT_PUBLIC_*` as a Secret, correctly: they are in the client bundle).
+- `.env.prod` registered in `openenv.json` as **sensitive** (13 keys, encrypted
+  at rest, plaintext removed). Read it only through
+  `openenv exec .env.prod -- <cmd>`.
+- Stripe endpoint `we_1UjpAm4c98D8l9HMvm1kVx66` → the production webhook URL,
+  subscribed to the six events in §3.4, signing secret already in
+  `STRIPE_WEBHOOK_SECRET` of `.env.prod` *and* in Vercel. It is **sandbox mode**
+  (`livemode: false`) until step 6.
+
+| # | Where | Action | Why it breaks otherwise |
+| --- | --- | --- | --- |
+| 1 | console.x.com → your app → User authentication | Add `https://x-bookmarks-automator.vercel.app/api/x/oauth/callback` to the callback URLs **without removing** `http://localhost:3000/api/x/oauth/callback` | X matches the string exactly; "connect X" fails at the authorize step with a redirect-URI error |
+| 2 | Supabase → Authentication → URL Configuration | Site URL = the production origin; add `https://x-bookmarks-automator.vercel.app/**` (and keep `http://localhost:3000/**`) to Redirect URLs | Magic-link sign-in lands on localhost and the session cookie is never set |
+| 3 | Vercel → Settings → Environment Variables | Confirm all 13 names from §1 exist in **Production** (`vercel env ls --environment production`) | A missing one throws `Missing required environment variable …` on first use |
+| 4 | — | Deploy (`git push` to the connected repo, or `vercel --prod`) | Nothing is served |
+| 5 | Stripe → Developers → Webhooks | Point the endpoint at `https://x-bookmarks-automator.vercel.app/api/stripe/webhook` (already created for you) and send a test event | Pro is granted by the webhook, not the checkout return |
+| 6 | Stripe (live mode, see §3.2) | Create the live price + live endpoint, then replace `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` and redeploy | Prod currently takes **test cards only** and charges nothing |
+| 7 | — | Smoke test, §3.5 | — |
+
+**Preview variables are intentionally unset.** X and Stripe match callback URLs
+as exact strings, so a per-deploy preview origin cannot complete OAuth or receive
+webhooks; a preview deployment therefore shows the login page and nothing that
+needs an integration. Add them only if a preview is pointed at its own X app and
+Stripe test endpoint.
+
+### 3.2 What is still a development key
+
+Everything else in `.env.prod` is a real production value for a single-tenant
+app; these three are sandbox values that *work in production but do not move
+money*:
+
+| Variable | Current | Must become |
+| --- | --- | --- |
+| `STRIPE_SECRET_KEY` | `sk_test_…` from sandbox `acct_1UjL3J4c98D8l9HM` | `sk_live_…` from the real Stripe account |
+| `STRIPE_PRICE_ID` | `price_1UjN9x4c98D8l9HM2kWPCpok` ("Pro Monthly", $5/mo, sandbox) | a **live-mode** price; test-mode ids do not exist in live mode (`No such price`) |
+| `STRIPE_WEBHOOK_SECRET` | the sandbox endpoint's `whsec_…` (created for this domain) | the live endpoint's `whsec_…`; secrets are per-endpoint and per-mode |
+
+A live key **cannot be minted by tooling**: the Stripe CLI on this machine is
+logged into a sandbox (`acct_1UjL3J4c98D8l9HM`), which only ever issues test
+keys. Live keys must be copied from the real account's Dashboard → Developers →
+API keys, then:
+
+```bash
+# value never enters argv or shell history
+openenv exec .env.prod -- sh -c 'printf %s "$NEW_STRIPE_LIVE_KEY"' | openenv set .env.prod STRIPE_SECRET_KEY --stdin
+openenv set .env.prod STRIPE_PRICE_ID price_…
+openenv exec .env.prod -- node -e '
+  const {execFileSync}=require("child_process");
+  for (const k of ["STRIPE_SECRET_KEY","STRIPE_PRICE_ID","STRIPE_WEBHOOK_SECRET"])
+    execFileSync("vercel",["env","add",k,"--environment","production","--force","--sensitive"],
+      {input:process.env[k]+"\n",stdio:["pipe","ignore","pipe"]});'
+```
+
+**Shared database caveat.** Production points at the *same* Supabase project as
+development (`yhecxtsaaaquglscmmeb`), so `TOKEN_ENCRYPTION_KEY` was intentionally
+copied rather than regenerated — the §1 rule "never reuse the key" only holds
+once production has its own database. Reusing it is what keeps the X connections
+written by local runs decryptable. Splitting into a dedicated production project
+is the clean fix: create it, push the migrations, generate a fresh
+`TOKEN_ENCRYPTION_KEY`, and replace `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY` together.
+
+**Deliberately not pushed** (present in `.env`, read by nothing in `src/`):
+`SUPABASE_DATABASE_PASSWORD` (CLI only), `X_BEARER_TOKEN`, `BEARER_TOKEN`,
+`X_CLIENT_ID` / `X_CLIENT_SECRET` (legacy BYO pair; the app uses
+`X_PLATFORM_*`), `STRIPE_SECRET_SANDBOX_KEY`, `STRIPE_SANDBOX_PUBLISHABLE_KEY`,
+`STRIPE_AGENT_KEY`, `VERCEL_AI_GATEWAY_FREE`. Adding them to Vercel would imply
+they are load-bearing.
+
+### 3.3 How the production origin propagates
+
+`NEXT_PUBLIC_APP_URL` is the only place the domain lives. It is inlined at build
+time, so **changing it requires a redeploy, not a restart**.
+
+| Consumer | Derived value | If wrong |
+| --- | --- | --- |
+| `xCallbackUrl()` → X authorize + token exchange | `<origin>/api/x/oauth/callback` | X rejects the redirect; connecting an account is impossible |
+| Stripe checkout `success_url` / `cancel_url` | `<origin>/billing?success=1` | User pays, then lands on localhost — looks like a lost payment |
+| Stripe billing portal `return_url` | `<origin>/billing` | Portal dead-ends after a plan change |
+| `isSameOriginRequest()` (all cookie-authenticated mutations) | `<origin>` in the allow-list, plus the `Host` header | Cross-origin 403s on every POST |
+| Cookie `secure` flag (OAuth state, BYO staging) | `https` ⇒ secure | Cookies silently dropped over HTTPS |
+| Supabase magic links | *not* from this variable — the browser sends `window.location.origin` to `/auth/callback` | Supabase's own allow-list must contain the origin (step 2) |
+
+To move to a custom domain later: change `NEXT_PUBLIC_APP_URL` in `.env.prod` and
+Vercel, redeploy, then repeat checklist steps 1, 2, and 5 (X callback, Supabase
+redirect, Stripe endpoint URL). Nothing else in the codebase names the host.
+
+### 3.4 Stripe endpoint events
+
+```
+checkout.session.completed
+customer.subscription.created
+customer.subscription.updated
+customer.subscription.deleted
+invoice.paid
+invoice.payment_failed
+```
+
+Exactly the `case` labels in `src/app/api/stripe/webhook/route.ts`; anything else
+is acknowledged and ignored. `stripe listen` (local) and a Dashboard endpoint are
+*different* secrets — the CLI's `whsec_…` never validates real webhooks, which is
+why production has its own endpoint.
+
+### 3.5 Smoke test after every deploy
+
+Sign in with a magic link → connect X → sync → open the AI drawer → run one
+preview with **Apply** → undo it. Then, in sandbox mode, checkout with
+`4242 4242 4242 4242` and confirm `profiles.subscription_status = 'active'` and
+a `stripe_events` row for `checkout.session.completed`.
 
 ### Runtime notes
 
@@ -198,6 +307,15 @@ select connection_id, updated_at from x_connection_secrets order by updated_at;
 ```
 
 Rows written before a key change will cluster at the old timestamp.
+
+### Production serves 500 on `/` while `/login` returns 200
+
+The function log says `Missing required environment variable
+NEXT_PUBLIC_SUPABASE_URL`: the landing page is a dynamic render that calls
+`getAuthContext()`, so a build without variables fails there first. `NEXT_PUBLIC_*`
+are **inlined at build time** — add them, then rebuild (`vercel redeploy`, or push
+the repo). Adding a server-only secret and waiting changes nothing; the running
+deployment keeps the values it was built with.
 
 ### X returns 401 on every sync
 

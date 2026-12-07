@@ -24,10 +24,23 @@ export function optionalEnv(name: string): string | undefined {
   return value;
 }
 
-/** Public origin, without a trailing slash. */
+/**
+ * Public origin, without a trailing slash.
+ *
+ * This single variable is what makes the deployment origin portable: the X OAuth
+ * redirect, both Stripe return URLs and the same-origin check derive from it, so
+ * moving to a custom domain is a variable change plus a redeploy (and the two
+ * console updates listed in DOCS/codebase/operations.md §3).
+ *
+ * Production has no fallback. A deploy that forgot the variable would otherwise
+ * send paying users back to `http://localhost:3000` from Stripe and would present
+ * X with a redirect URI it has never seen, which is worse than failing loudly.
+ */
 export function appUrl(): string {
-  const raw = optionalEnv("NEXT_PUBLIC_APP_URL") ?? "http://localhost:3000";
-  return raw.replace(/\/+$/, "");
+  const raw = optionalEnv("NEXT_PUBLIC_APP_URL");
+  if (raw) return raw.replace(/\/+$/, "");
+  if (process.env.NODE_ENV === "production") return requireEnv("NEXT_PUBLIC_APP_URL");
+  return "http://localhost:3000";
 }
 
 export function supabaseUrl(): string {
